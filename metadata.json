@@ -1,0 +1,6 @@
+{
+  "name": "Threshold",
+  "description": "An intentional screen time and focus app with an AI gatekeeper, custom daily limits, calm focus sessions, and on-device privacy.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

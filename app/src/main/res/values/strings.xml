@@ -1,0 +1,41 @@
+<resources>
+    <string name="app_name">Threshold</string>
+    <string name="nav_today">Today</string>
+    <string name="nav_limits">Limits</string>
+    <string name="nav_focus">Focus</string>
+    <string name="nav_gatekeeper">Gatekeeper</string>
+
+    <string name="tagline">Pause before you scroll.</string>
+    <string name="privacy_badge">Reports stay on-device</string>
+    <string name="privacy_title">Private by design</string>
+    <string name="privacy_body">Your screen time reports, usage stats, and check-in history remain strictly on this device. Only the single reason you submit during a check-in is sent to craft a response.</string>
+
+    <string name="emergency_pass_title">Emergency Pass</string>
+    <string name="emergency_pass_subtitle">Urgent moment? Pause all checks with zero arguing.</string>
+    <string name="emergency_end_early">End pass early</string>
+
+    <string name="checkin_hero_title">Check in before opening</string>
+    <string name="checkin_hero_cta">Start Check-In</string>
+    <string name="checkin_placeholder">e.g. Replying to Maya about dinner, or taking a 10m break after studying</string>
+    <string name="checkin_need_placeholder">e.g. Send one message and close, watch one tutorial</string>
+    <string name="checkin_ask_button">Ask %1$s</string>
+
+    <string name="usage_access_title">Connect Usage Access</string>
+    <string name="usage_access_desc">Allow local Android Usage Access to measure real screen time privately on-device.</string>
+    <string name="usage_access_action">Open Settings</string>
+    <string name="usage_access_connected">On-device Usage Access connected</string>
+
+    <string name="focus_start">Begin Focus</string>
+    <string name="focus_pause">Pause</string>
+    <string name="focus_resume">Resume</string>
+    <string name="focus_end">End</string>
+    <string name="focus_done">Return to Today</string>
+    <string name="focus_complete_title">Focus block complete</string>
+    <string name="focus_complete_subtitle">You protected your attention. Saved locally to your on-device log.</string>
+
+    <string name="gatekeeper_name_label">Gatekeeper Name</string>
+    <string name="gatekeeper_personality_label">Personality &amp; Tone</string>
+    <string name="gatekeeper_strictness_label">Strictness Level</string>
+    <string name="add_custom_app">Add custom app</string>
+    <string name="clear_local_history">Clear local history</string>
+</resources>
