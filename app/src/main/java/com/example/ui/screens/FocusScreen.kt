@@ -649,23 +649,23 @@ private fun GuardedAppsPill(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (guardedApps.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     guardedApps.take(3).forEach { app ->
                         Box(
                             modifier = Modifier
                                 .size(22.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Color(app.accentHex))
-                                .border(1.dp, pillColor, RoundedCornerShape(6.dp)),
+                                .background(Color(0xFF1A201C))
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(6.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = app.monogram.take(1),
+                                text = app.monogram.take(1).uppercase(),
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                 ),
-                                color = Color.White,
+                                color = Color(0xFFECEFE9),
                             )
                         }
                     }

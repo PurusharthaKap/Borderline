@@ -33,7 +33,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -49,11 +53,12 @@ import com.example.data.GatekeeperPreferences
 import com.example.data.GuardedAppEntity
 import com.example.data.formatClock
 import com.example.data.todayDateKey
-import com.example.ui.components.DailyCalmRingCard
 import com.example.ui.components.DecisionPill
+import com.example.ui.components.InsightsOverviewSection
+import com.example.ui.components.InsightsRange
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StaggeredEntrance
-import com.example.ui.components.SwipeToCrossSlider
+import com.example.ui.components.ThresholdHeroMeter
 import com.example.ui.components.sereneForestBackdrop
 import com.example.ui.theme.FrauncesFontFamily
 import com.example.ui.theme.GatekeeperAiBubble
@@ -66,6 +71,7 @@ import com.example.ui.theme.GatekeeperTicketCream
 import com.example.ui.theme.GatekeeperTicketInk
 import com.example.ui.theme.GatekeeperTicketMuted
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.ThresholdGold
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -74,10 +80,10 @@ import java.util.Locale
 fun TodayScreen(
     preferences: GatekeeperPreferences,
     apps: List<GuardedAppEntity>,
+    deviceUsageMinutes: Map<String, Int>,
     recentCheckIns: List<CheckInRecordEntity>,
     recentFocusSessions: List<FocusSessionEntity>,
     nowMs: Long,
-    onOpenCheckIn: (String) -> Unit,
     onOpenEmergencySheet: () -> Unit,
     onEndEmergencyPass: () -> Unit,
     onEndAppPass: () -> Unit,
@@ -85,21 +91,34 @@ fun TodayScreen(
     modifier: Modifier = Modifier,
 ) {
     val todayKey = remember { todayDateKey() }
+    val todayLabel = remember(todayKey) {
+        SimpleDateFormat("EEEE, MMMM d", Locale.US).format(Date())
+    }
+
+    var selectedRange by remember { mutableStateOf(InsightsRange.WEEK) }
+    var periodOffset by remember { mutableIntStateOf(0) }
 
     val guardedApps = remember(apps) { apps.filter { it.isGuarded } }
-    val todayCheckIns = remember(recentCheckIns, todayKey) {
-        recentCheckIns.filter { it.dateKey == todayKey }
+    val guardedUsageToday = remember(guardedApps, deviceUsageMinutes) {
+        guardedApps.sumOf { deviceUsageMinutes[it.packageName] ?: 0 }
+    }
+    val totalDailyLimit = remember(guardedApps) {
+        guardedApps.filter { it.dailyLimitMinutes > 0 }.sumOf { it.dailyLimitMinutes }
     }
     val focusMinutesToday = remember(recentFocusSessions, todayKey) {
         recentFocusSessions.filter { it.dateKey == todayKey }.sumOf { it.completedMinutes }
     }
-    val passesToday = remember(todayCheckIns) {
-        todayCheckIns.count { it.decision == GatekeeperDecision.PASS.name }
-    }
-    val pausesToday = remember(todayCheckIns) {
-        todayCheckIns.count {
-            it.decision == GatekeeperDecision.HOLD.name || it.decision == GatekeeperDecision.WAIT.name
-        }
+    val useLimitMode = totalDailyLimit > 0
+    val heroTotalMinutes = if (useLimitMode || guardedUsageToday > 0) guardedUsageToday else focusMinutesToday
+    val heroGoalMinutes = if (useLimitMode) totalDailyLimit else 60
+    val isOverLimit = useLimitMode && guardedUsageToday >= totalDailyLimit
+    val heroSubtitle = when {
+        useLimitMode && isOverLimit -> "limit reached"
+        useLimitMode -> "of ${com.example.data.formatMinutesCompact(totalDailyLimit)} limit"
+        guardedUsageToday > 0 -> "guarded time"
+        focusMinutesToday > 0 -> "focused today"
+        guardedApps.isEmpty() -> "add apps to track"
+        else -> "quiet day"
     }
 
     val emergencyActive = preferences.isEmergencyActive(nowMs)
@@ -116,7 +135,7 @@ fun TodayScreen(
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .widthIn(max = 680.dp),
-            contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 16.dp, bottom = 116.dp),
+            contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 14.dp, bottom = 116.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item {
@@ -126,9 +145,9 @@ fun TodayScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "Activity",
+                                text = "Insights",
                                 style = MaterialTheme.typography.displaySmall.copy(
                                     fontFamily = FrauncesFontFamily,
                                     fontWeight = FontWeight.Normal,
@@ -138,7 +157,7 @@ fun TodayScreen(
                                 color = GatekeeperAiText,
                             )
                             Text(
-                                text = "Stays on-device only",
+                                text = todayLabel,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = GatekeeperMutedText,
                             )
@@ -152,7 +171,7 @@ fun TodayScreen(
                             color = if (emergencyActive) Color(0xFF332B1D) else GatekeeperAiBubble,
                             border = BorderStroke(
                                 1.dp,
-                                if (emergencyActive) Color(0xFFDDC594).copy(alpha = 0.5f) else GatekeeperInputBorder,
+                                if (emergencyActive) ThresholdGold.copy(alpha = 0.55f) else GatekeeperInputBorder,
                             ),
                         ) {
                             Row(
@@ -163,7 +182,7 @@ fun TodayScreen(
                                 Icon(
                                     Icons.Rounded.WarningAmber,
                                     contentDescription = null,
-                                    tint = Color(0xFFDDC594),
+                                    tint = ThresholdGold,
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Text(
@@ -185,7 +204,7 @@ fun TodayScreen(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(22.dp),
                             color = Color(0xFF332B1D),
-                            border = BorderStroke(1.dp, Color(0xFFDDC594).copy(alpha = 0.42f)),
+                            border = BorderStroke(1.dp, ThresholdGold.copy(alpha = 0.45f)),
                         ) {
                             Row(
                                 modifier = Modifier
@@ -193,7 +212,7 @@ fun TodayScreen(
                                     .padding(horizontal = 18.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = Color(0xFFDDC594))
+                                Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = ThresholdGold)
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Emergency pass", style = MaterialTheme.typography.titleSmall, color = GatekeeperAiText)
@@ -204,7 +223,7 @@ fun TodayScreen(
                                             fontWeight = FontWeight.Normal,
                                             fontFeatureSettings = "tnum",
                                         ),
-                                        color = Color(0xFFDDC594),
+                                        color = ThresholdGold,
                                     )
                                 }
                                 TextButton(
@@ -219,7 +238,6 @@ fun TodayScreen(
                 }
             }
 
-            // Active Pass displayed as a serene cream mini-ticket echoing the Pass Ticket!
             if (passActive) {
                 item {
                     val remainingSecs = ((preferences.activePassExpiresAtMs - nowMs) / 1000L).coerceAtLeast(0L)
@@ -271,27 +289,33 @@ fun TodayScreen(
                 }
             }
 
+            // Clean minimal circular daily meter
             item {
-                DailyCalmRingCard(
-                    focusMinutesToday = focusMinutesToday,
-                    pausesToday = pausesToday,
-                    passesToday = passesToday,
-                    guardedCount = guardedApps.size,
-                )
-            }
-
-            if (guardedApps.isNotEmpty()) {
-                item {
-                    SwipeToCrossSlider(
-                        label = "Check in \u00B7 ${guardedApps.first().displayName}",
-                        onCompleted = { onOpenCheckIn(guardedApps.first().packageName) },
-                        containerColor = GatekeeperAiBubble,
-                        fillColor = Color(0xFF28372B),
-                        thumbColor = GatekeeperSageBubble,
-                        thumbIconTint = GatekeeperSageInk,
-                        textColor = GatekeeperAiText,
+                StaggeredEntrance(index = 1) {
+                    ThresholdHeroMeter(
+                        totalMinutes = heroTotalMinutes,
+                        subtitle = heroSubtitle,
+                        referenceGoalMinutes = heroGoalMinutes,
+                        isOverLimit = isOverLimit,
                     )
                 }
+            }
+
+            // Full Week / Month / Year / All Insights chart, 4-tile summary & streak card
+            item {
+                InsightsOverviewSection(
+                    range = selectedRange,
+                    periodOffset = periodOffset,
+                    recentCheckIns = recentCheckIns,
+                    recentFocusSessions = recentFocusSessions,
+                    onChangeRange = {
+                        selectedRange = it
+                        periodOffset = 0
+                    },
+                    onStepPeriod = { delta ->
+                        periodOffset = (periodOffset + delta).coerceAtMost(0)
+                    },
+                )
             }
 
             item {
@@ -325,7 +349,7 @@ fun TodayScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.CheckCircle,
                                         contentDescription = null,
-                                        tint = if (session.completed) GatekeeperSageBubble else Color(0xFFDDC594),
+                                        tint = if (session.completed) GatekeeperSageBubble else ThresholdGold,
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))

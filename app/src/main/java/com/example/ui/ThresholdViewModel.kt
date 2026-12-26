@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -115,6 +116,7 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
     val hasOverlayPermission: StateFlow<Boolean> = _hasOverlayPermission.asStateFlow()
 
     private val _deviceUsageMinutes = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val deviceUsageMinutes: StateFlow<Map<String, Int>> = _deviceUsageMinutes.asStateFlow()
 
     private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
     val installedApps: StateFlow<List<InstalledAppInfo>> = _installedApps.asStateFlow()
@@ -162,6 +164,15 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
             }
         } else {
             _deviceUsageMinutes.value = emptyMap()
+        }
+
+        if (usageGranted && overlayGranted) {
+            viewModelScope.launch {
+                val enabled = prefsRepo.preferencesFlow.first().protectionEnabled
+                if (enabled) {
+                    runCatching { GatekeeperMonitorService.start(ctx) }
+                }
+            }
         }
     }
 
@@ -274,6 +285,7 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
     fun clearLocalHistory() {
         viewModelScope.launch {
             localRepo.clearLocalHistory()
+            GatekeeperMonitorService.onPassCleared()
             prefsRepo.clearActiveAppPass()
             _statusMessage.value = "History cleared."
         }
@@ -284,6 +296,7 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val start = System.currentTimeMillis()
             val expires = start + duration.minutes * 60_000L
+            GatekeeperMonitorService.onEmergencyGranted(expires)
             prefsRepo.activateEmergencyPass(duration, expires)
             localRepo.recordEmergencyPass(duration, start, expires)
             _nowMs.value = start
@@ -294,6 +307,7 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
     fun endEmergencyPassEarly() {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
+            GatekeeperMonitorService.onEmergencyCleared()
             prefsRepo.clearEmergencyPass()
             localRepo.markEmergencyPassEndedEarly(now)
             _statusMessage.value = "Emergency pass ended."
@@ -302,6 +316,7 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun endActiveAppPassEarly() {
         viewModelScope.launch {
+            GatekeeperMonitorService.onPassCleared()
             prefsRepo.clearActiveAppPass()
             _statusMessage.value = "App pass ended."
         }
@@ -446,6 +461,7 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
     fun claimPassTicket(app: GuardedAppEntity, minutes: Int) {
         viewModelScope.launch {
             val expires = System.currentTimeMillis() + minutes * 60_000L
+            GatekeeperMonitorService.onPassGranted(app.packageName, expires)
             prefsRepo.activateAppPass(app.packageName, app.displayName, minutes, expires)
             _chatState.update { state ->
                 val latestPassId = state.messages.lastOrNull {
@@ -480,6 +496,7 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
     fun grantShortMindfulPassAfterWait(app: GuardedAppEntity, minutes: Int = 5) {
         viewModelScope.launch {
             val expires = System.currentTimeMillis() + minutes * 60_000L
+            GatekeeperMonitorService.onPassGranted(app.packageName, expires)
             prefsRepo.activateAppPass(app.packageName, app.displayName, minutes, expires)
             localRepo.recordCheckIn(
                 CheckInRecordEntity(

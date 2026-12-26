@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -46,6 +48,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -68,12 +71,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -91,24 +96,36 @@ import com.example.ui.theme.FrauncesFontFamily
 import com.example.ui.theme.GatekeeperAiBubble
 import com.example.ui.theme.GatekeeperAiText
 import com.example.ui.theme.GatekeeperBgMid
+import com.example.ui.theme.GatekeeperHoldAccent
 import com.example.ui.theme.GatekeeperInputBg
 import com.example.ui.theme.GatekeeperInputBorder
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.HorizontalDivider
+import com.example.ui.components.ThresholdDarkMonogram
+import com.example.ui.components.ThresholdSplitLogo
 import com.example.ui.theme.GatekeeperMutedText
 import com.example.ui.theme.GatekeeperSageBubble
 import com.example.ui.theme.GatekeeperSageInk
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.ThresholdGold
+import com.example.ui.theme.ThresholdGoldDark
+import com.example.ui.theme.ThresholdGoldMuted
 
 @Composable
 fun LimitsScreen(
     preferences: GatekeeperPreferences,
     apps: List<GuardedAppEntity>,
     installedApps: List<InstalledAppInfo>,
+    deviceUsageMinutes: Map<String, Int>,
     hasUsageAccess: Boolean,
     hasOverlayPermission: Boolean,
     protectionEnabled: Boolean,
     nowMs: Long,
     onToggleProtection: (Boolean) -> Unit,
     onToggleGuarded: (String, Boolean) -> Unit,
+    onUpdateDailyLimit: (String, Int) -> Unit,
     onAddInstalledApp: (InstalledAppInfo) -> Unit,
     onAddCustomApp: (String, String) -> Unit,
     onRemoveApp: (String) -> Unit,
@@ -119,6 +136,7 @@ fun LimitsScreen(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var showAddSheet by remember { mutableStateOf(false) }
+    var limitTargetApp by remember { mutableStateOf<GuardedAppEntity?>(null) }
 
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -141,29 +159,57 @@ fun LimitsScreen(
             contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 16.dp, bottom = 168.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Editorial Header
+            // Editorial Header matching `thresholds_a4087236.jpg` with warm gold + circle button
             item {
                 StaggeredEntrance(index = 0) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Apps",
-                            style = MaterialTheme.typography.displaySmall.copy(
-                                fontFamily = FrauncesFontFamily,
-                                fontWeight = FontWeight.Normal,
-                                fontSize = 36.sp,
-                                letterSpacing = (-0.6).sp,
-                            ),
-                            color = GatekeeperAiText,
-                        )
-                        Text(
-                            text = if (apps.isEmpty()) {
-                                "Only your Gatekeeper can unlock guarded apps."
-                            } else {
-                                "${apps.count { it.isGuarded }} guarded \u00B7 AI permission only"
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Apps",
+                                style = MaterialTheme.typography.displaySmall.copy(
+                                    fontFamily = FrauncesFontFamily,
+                                    fontWeight = FontWeight.Normal,
+                                    fontSize = 36.sp,
+                                    letterSpacing = (-0.6).sp,
+                                ),
+                                color = GatekeeperAiText,
+                            )
+                            Text(
+                                text = if (apps.isEmpty()) {
+                                    "Set a daily timer or ask Gatekeeper first."
+                                } else {
+                                    "${apps.count { it.isGuarded }} guarded \u00B7 daily timer or check-in"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = GatekeeperMutedText,
+                            )
+                        }
+
+                        Surface(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onRefreshInstalledApps()
+                                showAddSheet = true
                             },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = GatekeeperMutedText,
-                        )
+                            shape = RoundedCornerShape(999.dp),
+                            color = ThresholdGold,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("add_app_fab"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Add app",
+                                    tint = ThresholdGoldDark,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -281,8 +327,8 @@ fun LimitsScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            ThresholdDoorwayGlyph(
-                                modifier = Modifier.size(width = 58.dp, height = 50.dp),
+                            ThresholdSplitLogo(
+                                modifier = Modifier.size(52.dp),
                             )
                             Text(
                                 text = "No apps guarded yet",
@@ -293,7 +339,7 @@ fun LimitsScreen(
                                 color = GatekeeperAiText,
                             )
                             Text(
-                                text = "Add apps you want behind your Gatekeeper. No fixed timers — ask AI whenever you need access.",
+                                text = "Add apps you want behind your Gatekeeper. Set a daily timer or always ask before opening.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = GatekeeperMutedText,
                                 textAlign = TextAlign.Center,
@@ -324,220 +370,259 @@ fun LimitsScreen(
                     }
                 }
             } else {
-                itemsIndexed(apps, key = { _, app -> app.packageName }) { index, app ->
-                    val passActive = preferences.isPassActiveFor(app.packageName, nowMs)
-                    val remainingPassMins = if (passActive) {
-                        (((preferences.activePassExpiresAtMs - nowMs) + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
-                    } else {
-                        0
-                    }
-
-                    val dismissState = rememberSwipeToDismissBoxState(
-                        confirmValueChange = { value ->
-                            when (value) {
-                                SwipeToDismissBoxValue.StartToEnd -> {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onOpenCheckIn(app.packageName)
-                                    false
-                                }
-                                SwipeToDismissBoxValue.EndToStart -> {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onToggleGuarded(app.packageName, !app.isGuarded)
-                                    false
-                                }
-                                SwipeToDismissBoxValue.Settled -> false
-                            }
-                        },
-                    )
-
-                    StaggeredEntrance(index = index) {
-                        SwipeToDismissBox(
-                            state = dismissState,
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(24.dp)),
-                            backgroundContent = {
-                                val dir = dismissState.dismissDirection
-                                val bgColor by animateColorAsState(
-                                    targetValue = when (dir) {
-                                        SwipeToDismissBoxValue.StartToEnd -> Color(0xFF223326)
-                                        SwipeToDismissBoxValue.EndToStart -> if (app.isGuarded) Color(0xFF332B1D) else Color(0xFF1F3124)
-                                        SwipeToDismissBoxValue.Settled -> Color.Transparent
-                                    },
-                                    label = "swipe_bg",
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(bgColor)
-                                        .padding(horizontal = 22.dp),
-                                    contentAlignment = if (dir == SwipeToDismissBoxValue.StartToEnd) {
-                                        Alignment.CenterStart
-                                    } else {
-                                        Alignment.CenterEnd
-                                    },
-                                ) {
-                                    if (dir == SwipeToDismissBoxValue.StartToEnd) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = GatekeeperSageBubble)
-                                            Text("Ask AI", style = MaterialTheme.typography.labelLarge, color = GatekeeperSageBubble)
-                                        }
-                                    } else if (dir == SwipeToDismissBoxValue.EndToStart) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Text(
-                                                text = if (app.isGuarded) "Pause" else "Guard",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = if (app.isGuarded) Color(0xFFDDC594) else GatekeeperSageBubble,
-                                            )
-                                            Icon(
-                                                Icons.Rounded.Shield,
-                                                contentDescription = null,
-                                                tint = if (app.isGuarded) Color(0xFFDDC594) else GatekeeperSageBubble,
-                                            )
-                                        }
-                                    }
-                                }
-                            },
+                                .padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("limit_app_card_${app.displayName.lowercase()}"),
-                                shape = RoundedCornerShape(24.dp),
-                                color = GatekeeperAiBubble,
-                                border = BorderStroke(
-                                    1.dp,
-                                    when {
-                                        app.isGuarded && passActive -> GatekeeperSageBubble.copy(alpha = 0.50f)
-                                        app.isGuarded -> GatekeeperSageBubble.copy(alpha = 0.22f)
-                                        else -> GatekeeperInputBorder
-                                    },
+                            Text(
+                                text = "GUARDED APPS",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 1.4.sp,
+                                    fontSize = 11.sp,
                                 ),
-                            ) {
-                                Column(modifier = Modifier.padding(16.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        AppMonogramBadge(monogram = app.monogram, accentHex = app.accentHex)
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = app.displayName,
-                                                style = MaterialTheme.typography.titleSmall.copy(
-                                                    fontWeight = FontWeight.Medium,
-                                                ),
-                                                color = GatekeeperAiText,
-                                            )
-                                            Text(
-                                                text = when {
-                                                    !app.isGuarded -> "Unguarded"
-                                                    passActive -> "Unlocked by AI"
-                                                    else -> "AI permission required"
-                                                },
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = if (app.isGuarded && passActive) {
-                                                    GatekeeperSageBubble
-                                                } else {
-                                                    GatekeeperMutedText
-                                                },
-                                            )
-                                        }
-                                        IconButton(onClick = { onRemoveApp(app.packageName) }) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.DeleteOutline,
-                                                contentDescription = "Remove ${app.displayName}",
-                                                tint = GatekeeperMutedText,
-                                                modifier = Modifier.size(19.dp),
-                                            )
-                                        }
-                                        Switch(
-                                            checked = app.isGuarded,
-                                            onCheckedChange = { onToggleGuarded(app.packageName, it) },
-                                            colors = calmSwitchColors(),
-                                        )
-                                    }
+                                color = GatekeeperMutedText,
+                            )
+                            Text(
+                                text = "${apps.size}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                ),
+                                color = GatekeeperMutedText,
+                            )
+                        }
 
-                                    if (app.isGuarded) {
-                                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(24.dp),
+                            color = GatekeeperAiBubble,
+                            border = BorderStroke(1.dp, GatekeeperInputBorder),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                apps.forEachIndexed { index, app ->
+                                    val passActive = preferences.isPassActiveFor(app.packageName, nowMs)
+                                    val remainingPassMins = if (passActive) {
+                                        (((preferences.activePassExpiresAtMs - nowMs) + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+                                    } else {
+                                        0
+                                    }
+                                    val usedToday = deviceUsageMinutes[app.packageName] ?: 0
+                                    val limitMins = app.dailyLimitMinutes
+                                    val isLimitReached = limitMins > 0 && usedToday >= limitMins
+                                    val usageRatio = if (limitMins > 0) (usedToday.toFloat() / limitMins.toFloat()).coerceIn(0f, 1f) else 0f
+                                    val limitLabel = if (limitMins > 0) formatMinutesCompact(limitMins) else "Always ask"
+
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onOpenCheckIn(app.packageName)
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                                            .testTag("limit_app_card_${app.displayName.lowercase()}"),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
                                         ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ThresholdDarkMonogram(
+                                                monogram = app.monogram,
+                                                size = 38.dp,
+                                                cornerRadius = 11.dp,
+                                                borderColor = when {
+                                                    passActive -> GatekeeperSageBubble.copy(alpha = 0.45f)
+                                                    isLimitReached -> GatekeeperHoldAccent.copy(alpha = 0.55f)
+                                                    else -> GatekeeperInputBorder
+                                                },
+                                            )
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
                                             ) {
-                                                Icon(
-                                                    imageVector = if (passActive) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
-                                                    contentDescription = null,
-                                                    tint = if (passActive) GatekeeperSageBubble else GatekeeperMutedText,
-                                                    modifier = Modifier.size(14.dp),
+                                                Text(
+                                                    text = app.displayName,
+                                                    style = MaterialTheme.typography.titleSmall.copy(
+                                                        fontWeight = FontWeight.Medium,
+                                                        fontSize = 15.5.sp,
+                                                    ),
+                                                    color = GatekeeperAiText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
                                                 Text(
-                                                    text = if (passActive) {
-                                                        "${formatMinutesCompact(remainingPassMins)} pass left"
-                                                    } else {
-                                                        "Locked until granted"
+                                                    text = when {
+                                                        !app.isGuarded -> "Paused"
+                                                        passActive -> "Pass active \u00B7 ${formatMinutesCompact(remainingPassMins)} left"
+                                                        limitMins <= 0 -> "Always ask Gatekeeper"
+                                                        isLimitReached -> "Limit reached \u00B7 ${formatMinutesCompact(usedToday)} / $limitLabel"
+                                                        else -> "${formatMinutesCompact(usedToday)} of $limitLabel today"
                                                     },
-                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                        fontFamily = if (passActive) JetBrainsMonoFontFamily else MaterialTheme.typography.labelSmall.fontFamily,
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        fontWeight = if (app.isGuarded && (isLimitReached || !passActive)) FontWeight.Medium else FontWeight.Normal,
                                                     ),
-                                                    color = if (passActive) GatekeeperSageBubble else GatekeeperMutedText,
+                                                    color = when {
+                                                        !app.isGuarded -> GatekeeperMutedText
+                                                        passActive -> GatekeeperSageBubble
+                                                        isLimitReached -> GatekeeperHoldAccent
+                                                        limitMins <= 0 -> ThresholdGold
+                                                        else -> GatekeeperMutedText
+                                                    },
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
 
-                                            TextButton(
-                                                onClick = { onOpenCheckIn(app.packageName) },
-                                                modifier = Modifier
-                                                    .height(48.dp)
-                                                    .testTag("ask_ai_${app.displayName.lowercase()}"),
-                                            ) {
+                                            IconButton(onClick = { onRemoveApp(app.packageName) }) {
                                                 Icon(
-                                                    imageVector = Icons.Rounded.AutoAwesome,
-                                                    contentDescription = null,
-                                                    tint = GatekeeperSageBubble,
-                                                    modifier = Modifier.size(16.dp),
+                                                    imageVector = Icons.Outlined.DeleteOutline,
+                                                    contentDescription = "Remove ${app.displayName}",
+                                                    tint = GatekeeperMutedText,
+                                                    modifier = Modifier.size(18.dp),
                                                 )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = if (passActive) "Extend" else "Ask AI",
-                                                    color = GatekeeperSageBubble,
-                                                    fontWeight = FontWeight.Medium,
-                                                )
+                                            }
+
+                                            Switch(
+                                                checked = app.isGuarded,
+                                                onCheckedChange = { onToggleGuarded(app.packageName, it) },
+                                                colors = calmSwitchColors(),
+                                            )
+                                        }
+
+                                        if (app.isGuarded && limitMins > 0) {
+                                            LinearProgressIndicator(
+                                                progress = { usageRatio },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(4.dp)
+                                                    .clip(RoundedCornerShape(999.dp)),
+                                                color = when {
+                                                    passActive -> GatekeeperSageBubble
+                                                    isLimitReached -> GatekeeperHoldAccent
+                                                    usageRatio >= 0.8f -> ThresholdGold
+                                                    else -> GatekeeperSageBubble.copy(alpha = 0.85f)
+                                                },
+                                                trackColor = GatekeeperInputBorder,
+                                                strokeCap = StrokeCap.Round,
+                                            )
+                                        }
+
+                                        if (app.isGuarded) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Surface(
+                                                    onClick = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        limitTargetApp = app
+                                                    },
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = GatekeeperInputBg,
+                                                    border = BorderStroke(1.dp, GatekeeperInputBorder),
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("timer_chip_${app.displayName.lowercase()}"),
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.Timer,
+                                                            contentDescription = "Set daily timer for ${app.displayName}",
+                                                            tint = ThresholdGold,
+                                                            modifier = Modifier.size(15.dp),
+                                                        )
+                                                        Text(
+                                                            text = if (limitMins > 0) "Timer: $limitLabel" else "Always ask",
+                                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                                fontWeight = FontWeight.Medium,
+                                                            ),
+                                                            color = GatekeeperAiText,
+                                                        )
+                                                    }
+                                                }
+
+                                                TextButton(
+                                                    onClick = { onOpenCheckIn(app.packageName) },
+                                                    modifier = Modifier
+                                                        .height(48.dp)
+                                                        .testTag("ask_ai_${app.displayName.lowercase()}"),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (passActive) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
+                                                        contentDescription = null,
+                                                        tint = if (passActive) GatekeeperSageBubble else ThresholdGold,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(
+                                                        text = if (passActive) "Extend" else "Check in",
+                                                        color = if (passActive) GatekeeperSageBubble else ThresholdGold,
+                                                        fontWeight = FontWeight.Medium,
+                                                    )
+                                                }
                                             }
                                         }
                                     }
+
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                        color = GatekeeperInputBorder,
+                                    )
+                                }
+
+                                // Quiet gold "+ Add guarded app" row matching `thresholds_a4087236.jpg`
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onRefreshInstalledApps()
+                                            showAddSheet = true
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                                        .testTag("inline_add_app_row"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(ThresholdGoldMuted),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = null,
+                                            tint = ThresholdGold,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = "Add guarded app",
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = ThresholdGold,
+                                    )
                                 }
                             }
                         }
                     }
                 }
             }
-        }
-
-        FloatingActionButton(
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onRefreshInstalledApps()
-                showAddSheet = true
-            },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 22.dp, bottom = 102.dp)
-                .testTag("add_app_fab"),
-            containerColor = GatekeeperSageBubble,
-            contentColor = GatekeeperSageInk,
-            shape = RoundedCornerShape(999.dp),
-        ) {
-            Icon(Icons.Rounded.Add, contentDescription = "Add app")
         }
     }
 
@@ -555,6 +640,176 @@ fun LimitsScreen(
                 showAddSheet = false
             },
         )
+    }
+
+    limitTargetApp?.let { target ->
+        DailyLimitPickerSheet(
+            app = target,
+            usedTodayMinutes = deviceUsageMinutes[target.packageName] ?: 0,
+            onDismiss = { limitTargetApp = null },
+            onSave = { newMinutes ->
+                onUpdateDailyLimit(target.packageName, newMinutes)
+                limitTargetApp = null
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun DailyLimitPickerSheet(
+    app: GuardedAppEntity,
+    usedTodayMinutes: Int,
+    onDismiss: () -> Unit,
+    onSave: (Int) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val presets = remember {
+        listOf(
+            0 to "Always ask",
+            15 to "15m",
+            30 to "30m",
+            45 to "45m",
+            60 to "1h",
+            90 to "1h 30m",
+            120 to "2h",
+        )
+    }
+    var selectedMinutes by remember(app.packageName) { mutableStateOf(app.dailyLimitMinutes) }
+    var customInput by remember(app.packageName) {
+        mutableStateOf(if (app.dailyLimitMinutes > 0 && presets.none { it.first == app.dailyLimitMinutes }) app.dailyLimitMinutes.toString() else "")
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = GatekeeperBgMid,
+        contentColor = GatekeeperAiText,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "${app.displayName} daily timer",
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontFamily = FrauncesFontFamily,
+                        fontWeight = FontWeight.Normal,
+                    ),
+                    color = GatekeeperAiText,
+                )
+                Text(
+                    text = if (selectedMinutes <= 0) {
+                        "Gatekeeper will ask every time you open ${app.displayName}."
+                    } else {
+                        "Opens freely for ${formatMinutesCompact(selectedMinutes)}/day (${formatMinutesCompact(usedTodayMinutes)} used today), then Gatekeeper appears."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GatekeeperMutedText,
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                presets.forEach { (mins, label) ->
+                    val isSelected = customInput.isBlank() && selectedMinutes == mins
+                    Surface(
+                        onClick = {
+                            customInput = ""
+                            selectedMinutes = mins
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isSelected) ThresholdGold else GatekeeperAiBubble,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) ThresholdGold else GatekeeperInputBorder,
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("limit_preset_${mins}"),
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = if (isSelected) ThresholdGoldDark else GatekeeperAiText,
+                            )
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = customInput,
+                onValueChange = { raw ->
+                    val digits = raw.filter { it.isDigit() }.take(3)
+                    customInput = digits
+                    digits.toIntOrNull()?.let { parsed ->
+                        selectedMinutes = parsed.coerceIn(0, 360)
+                    }
+                },
+                label = { Text("Custom minutes (1–360)", color = GatekeeperMutedText) },
+                placeholder = { Text("e.g. 45", color = GatekeeperMutedText.copy(alpha = 0.6f)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = GatekeeperInputBg,
+                    unfocusedContainerColor = GatekeeperInputBg,
+                    focusedBorderColor = ThresholdGold,
+                    unfocusedBorderColor = GatekeeperInputBorder,
+                    focusedTextColor = GatekeeperAiText,
+                    unfocusedTextColor = GatekeeperAiText,
+                    cursorColor = ThresholdGold,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("custom_limit_input"),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp),
+                ) {
+                    Text("Cancel", color = GatekeeperMutedText)
+                }
+                Button(
+                    onClick = { onSave(selectedMinutes.coerceIn(0, 360)) },
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = GatekeeperSageBubble,
+                        contentColor = GatekeeperSageInk,
+                    ),
+                    modifier = Modifier
+                        .weight(1.6f)
+                        .height(50.dp)
+                        .testTag("save_daily_limit_button"),
+                ) {
+                    Text(
+                        text = if (selectedMinutes <= 0) "Always ask" else "Save ${formatMinutesCompact(selectedMinutes)}",
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
     }
 }
 

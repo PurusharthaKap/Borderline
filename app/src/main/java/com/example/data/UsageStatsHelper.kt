@@ -55,34 +55,88 @@ object UsageStatsHelper {
             Uri.parse("package:${context.packageName}")
         )
 
+    data class ForegroundPollResult(
+        val activePackage: String?,
+        val lastEventTimeMs: Long,
+        val sawTransition: Boolean,
+    )
+
+    fun isScreenInteractive(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager ?: return true
+        return pm.isInteractive
+    }
+
     /**
-     * Returns the most recent package that transitioned to foreground within [lookbackMs].
+     * Incrementally tracks the currently active foreground package from UsageEvents.
+     * Unlike a short fixed lookback, passing [sinceMs] and [previousPackage] preserves
+     * awareness of an app that has stayed open for minutes or hours (so Gatekeeper can
+     * re-prompt the exact moment a pass timer expires).
      */
-    fun queryLatestForegroundPackage(context: Context, lookbackMs: Long = 10_000L): String? {
-        if (!hasUsageAccess(context)) return null
-        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
+    fun queryForegroundPackageSince(
+        context: Context,
+        sinceMs: Long,
+        previousPackage: String?,
+        initialLookbackMs: Long = 30 * 60_000L,
+    ): ForegroundPollResult {
+        if (!hasUsageAccess(context)) {
+            return ForegroundPollResult(previousPackage, sinceMs, sawTransition = false)
+        }
+        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+            ?: return ForegroundPollResult(previousPackage, sinceMs, sawTransition = false)
+
         val endMs = System.currentTimeMillis()
-        val startMs = endMs - lookbackMs
+        val startMs = if (sinceMs > 0L) {
+            // Small overlap prevents missing boundary events between polls.
+            (sinceMs - 500L).coerceAtLeast(endMs - 60_000L)
+        } else {
+            endMs - initialLookbackMs
+        }
+        if (endMs <= startMs) {
+            return ForegroundPollResult(previousPackage, sinceMs, sawTransition = false)
+        }
+
         return try {
             val events = usm.queryEvents(startMs, endMs)
             val event = UsageEvents.Event()
-            var latestPkg: String? = null
-            var latestTime = 0L
+            var latestPkg = previousPackage
+            var latestResumedTime = if (sinceMs > 0L) sinceMs else 0L
+            var maxEventTime = sinceMs
+            var sawTransition = false
+
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
+                if (event.timeStamp > maxEventTime) {
+                    maxEventTime = event.timeStamp
+                }
                 val isForeground = event.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
                     @Suppress("DEPRECATION")
                     (event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND)
-                if (isForeground && event.timeStamp >= latestTime && !event.packageName.isNullOrBlank()) {
-                    latestTime = event.timeStamp
+                if (isForeground && event.timeStamp >= latestResumedTime && !event.packageName.isNullOrBlank()) {
+                    latestResumedTime = event.timeStamp
                     latestPkg = event.packageName
+                    sawTransition = true
                 }
             }
-            latestPkg
+            ForegroundPollResult(
+                activePackage = latestPkg,
+                lastEventTimeMs = maxEventTime,
+                sawTransition = sawTransition,
+            )
         } catch (_: SecurityException) {
-            null
+            ForegroundPollResult(previousPackage, sinceMs, sawTransition = false)
         }
     }
+
+    /**
+     * Returns the most recent package that transitioned to foreground within [lookbackMs].
+     */
+    fun queryLatestForegroundPackage(context: Context, lookbackMs: Long = 10_000L): String? =
+        queryForegroundPackageSince(
+            context = context,
+            sinceMs = 0L,
+            previousPackage = null,
+            initialLookbackMs = lookbackMs,
+        ).activePackage
 
     /**
      * Lists user-installed launchable apps via the manifest <queries> intent filter.

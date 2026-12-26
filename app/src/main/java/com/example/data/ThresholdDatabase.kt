@@ -191,7 +191,8 @@ class ThresholdLocalRepository(private val db: ThresholdDatabase) {
     }
 
     suspend fun setDailyLimit(packageName: String, limitMinutes: Int) {
-        db.guardedAppDao().setDailyLimit(packageName, limitMinutes.coerceIn(5, 360))
+        val sanitized = if (limitMinutes <= 0) 0 else limitMinutes.coerceIn(1, 360)
+        db.guardedAppDao().setDailyLimit(packageName, sanitized)
     }
 
     suspend fun addApp(

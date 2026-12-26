@@ -35,6 +35,9 @@ import com.example.ui.components.GatekeeperChatExperience
 import com.example.ui.components.GatekeeperChatItem
 import com.example.ui.theme.ThresholdTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -43,6 +46,9 @@ import java.util.UUID
 private const val OVERLAY_TAG = "GatekeeperOverlay"
 
 class GatekeeperOverlayActivity : ComponentActivity() {
+    private var targetPackageForLifecycle: String = ""
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -50,6 +56,7 @@ class GatekeeperOverlayActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         val targetPackage = intent.getStringExtra(EXTRA_PACKAGE_NAME).orEmpty()
+        targetPackageForLifecycle = targetPackage
         val targetAppName = intent.getStringExtra(EXTRA_APP_NAME).orEmpty().ifBlank { "this app" }
         val isFocusBlock = intent.getBooleanExtra(EXTRA_IS_FOCUS_BLOCK, false)
         val reasonLabel = intent.getStringExtra(EXTRA_REASON_LABEL)
@@ -74,12 +81,13 @@ class GatekeeperOverlayActivity : ComponentActivity() {
                     localRepo = localRepo,
                     prefsRepo = prefsRepo,
                     aiService = aiService,
+                    persistScope = persistScope,
                     onAllowEnter = {
-                        GatekeeperMonitorService.suppressTemporarily(targetPackage, 5_000L)
+                        GatekeeperMonitorService.clearOverlayVisible(targetPackage)
                         finish()
                     },
                     onGoHome = {
-                        GatekeeperMonitorService.suppressTemporarily(targetPackage, 12_000L)
+                        GatekeeperMonitorService.onUserDismissedOverlay(targetPackage)
                         val homeIntent = Intent(Intent.ACTION_MAIN).apply {
                             addCategory(Intent.CATEGORY_HOME)
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK
@@ -88,7 +96,7 @@ class GatekeeperOverlayActivity : ComponentActivity() {
                         finish()
                     },
                     onOpenFocus = {
-                        GatekeeperMonitorService.suppressTemporarily(targetPackage, 12_000L)
+                        GatekeeperMonitorService.onUserDismissedOverlay(targetPackage)
                         startActivity(
                             Intent(this, MainActivity::class.java).apply {
                                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -99,6 +107,20 @@ class GatekeeperOverlayActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (targetPackageForLifecycle.isNotBlank()) {
+            GatekeeperMonitorService.setOverlayVisible(targetPackageForLifecycle)
+        }
+    }
+
+    override fun onStop() {
+        if (targetPackageForLifecycle.isNotBlank()) {
+            GatekeeperMonitorService.clearOverlayVisible(targetPackageForLifecycle)
+        }
+        super.onStop()
     }
 
     companion object {
@@ -122,6 +144,7 @@ private fun OverlayScreen(
     localRepo: ThresholdLocalRepository,
     prefsRepo: PreferencesRepository,
     aiService: GatekeeperAiService,
+    persistScope: CoroutineScope,
     onAllowEnter: () -> Unit,
     onGoHome: () -> Unit,
     onOpenFocus: () -> Unit,
@@ -255,6 +278,7 @@ private fun OverlayScreen(
 
     val claimPass: (Int) -> Unit = { minutes ->
         val expires = System.currentTimeMillis() + minutes * 60_000L
+        GatekeeperMonitorService.onPassGranted(packageName, expires)
         val latestPassIdx = messages.indexOfLast {
             it is GatekeeperChatItem.AiMessage && it.decision == GatekeeperDecision.PASS && it.passMinutes > 0
         }
@@ -262,7 +286,7 @@ private fun OverlayScreen(
             val current = messages[latestPassIdx] as GatekeeperChatItem.AiMessage
             messages[latestPassIdx] = current.copy(isClaimed = true, claimedExpiresAtMs = expires)
         }
-        scope.launch {
+        persistScope.launch {
             prefsRepo.activateAppPass(packageName, appName, minutes, expires)
         }
     }
@@ -271,7 +295,7 @@ private fun OverlayScreen(
         appName = appName,
         gatekeeperName = prefs.gatekeeperName,
         reasonLabel = reasonLabel,
-        messages = messages,
+        messages = messages.toList(),
         isThinking = isThinking,
         showInitialGate = true,
         waitRemainingSeconds = waitRemaining,
@@ -282,11 +306,12 @@ private fun OverlayScreen(
         },
         onClaimPass = claimPass,
         onAcceptPostWaitPass = {
-            scope.launch {
-                val expires = System.currentTimeMillis() + 5 * 60_000L
+            val expires = System.currentTimeMillis() + 5 * 60_000L
+            GatekeeperMonitorService.onPassGranted(packageName, expires)
+            persistScope.launch {
                 prefsRepo.activateAppPass(packageName, appName, 5, expires)
-                onAllowEnter()
             }
+            onAllowEnter()
         },
         onOpenFocus = onOpenFocus,
         onOpenEmergency = { showEmergency = true },
@@ -298,13 +323,14 @@ private fun OverlayScreen(
         EmergencyPassSheet(
             onDismiss = { showEmergency = false },
             onSelectDuration = { duration ->
-                scope.launch {
-                    val start = System.currentTimeMillis()
-                    val expires = start + duration.minutes * 60_000L
+                val start = System.currentTimeMillis()
+                val expires = start + duration.minutes * 60_000L
+                GatekeeperMonitorService.onEmergencyGranted(expires)
+                persistScope.launch {
                     prefsRepo.activateEmergencyPass(duration, expires)
                     localRepo.recordEmergencyPass(duration, start, expires)
-                    onAllowEnter()
                 }
+                onAllowEnter()
             },
         )
     }

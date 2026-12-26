@@ -18,8 +18,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,38 +48,46 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.ui.theme.FrauncesFontFamily
 import com.example.ui.theme.GatekeeperAiText
 import com.example.ui.theme.GatekeeperBgBottom
@@ -89,14 +97,16 @@ import com.example.ui.theme.GatekeeperDoorGlyph
 import com.example.ui.theme.GatekeeperMutedText
 import com.example.ui.theme.GatekeeperSageBubble
 import com.example.ui.theme.GatekeeperSageInk
+import com.example.ui.theme.GatekeeperTicketAccentBar
 import com.example.ui.theme.GatekeeperTicketCream
 import com.example.ui.theme.GatekeeperTicketInk
 import com.example.ui.theme.GatekeeperTicketMuted
+import com.example.ui.theme.GatekeeperTicketStubBg
 import com.example.ui.theme.GatekeeperTicketStubCircle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.hypot
-import kotlin.math.roundToInt
 
 /**
  * Minimal thin line-art doorway/threshold glyph matching the serene gate screen.
@@ -145,6 +155,7 @@ fun ThresholdReachedGate(
     reasonLabel: String,
     onCheckIn: () -> Unit,
     onNotNow: () -> Unit,
+    gatekeeperName: String = "",
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -208,33 +219,31 @@ fun ThresholdReachedGate(
                 .widthIn(max = 360.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            ThresholdDoorwayGlyph(
-                modifier = Modifier.size(width = 86.dp, height = 74.dp),
+            ThresholdSplitLogo(
+                modifier = Modifier.size(56.dp),
             )
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(26.dp))
             Text(
-                text = "You\u2019ve reached your Threshold.",
-                style = MaterialTheme.typography.titleLarge.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.3).sp,
+                text = if (reasonLabel.contains("expired", ignoreCase = true)) {
+                    "$appName is past its\nThreshold."
+                } else {
+                    "You\u2019ve reached your\nThreshold."
+                },
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontFamily = FrauncesFontFamily,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 31.sp,
+                    lineHeight = 37.sp,
+                    letterSpacing = (-0.5).sp,
                 ),
                 color = GatekeeperAiText,
                 textAlign = TextAlign.Center,
             )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = "Take a breath. Check in\nbefore continuing.",
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    lineHeight = 22.sp,
-                ),
-                color = GatekeeperMutedText,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             Text(
                 text = "$appName \u00B7 $reasonLabel",
-                style = MaterialTheme.typography.labelSmall,
-                color = GatekeeperMutedText.copy(alpha = 0.72f),
+                style = MaterialTheme.typography.bodyMedium,
+                color = GatekeeperMutedText,
                 textAlign = TextAlign.Center,
             )
         }
@@ -274,7 +283,7 @@ fun ThresholdReachedGate(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
-                            text = "Check In",
+                            text = if (gatekeeperName.isNotBlank()) "Check In with $gatekeeperName" else "Check In",
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.SemiBold,
                             ),
@@ -293,7 +302,7 @@ fun ThresholdReachedGate(
                     .testTag("threshold_gate_not_now_button"),
             ) {
                 Text(
-                    text = "Not now",
+                    text = "Close",
                     style = MaterialTheme.typography.bodyMedium,
                     color = GatekeeperMutedText,
                 )
@@ -353,15 +362,12 @@ private fun leftNotchTicketShape(notchRadiusPx: Float, cornerRadiusPx: Float) = 
 }
 
 /**
- * Interactive cream/ivory perforated PASS ticket matching the uploaded video:
- * - Freshly granted: shows `PASS`, app name, duration (e.g., `15 min` or `2 hr`),
- *   vertical dashed perforation, and tactile right-hand `PULL →` stub that gently nudges.
- * - Dragging right or down (or tapping): stretches with subtle haptics and micro-tilt;
- *   crossing the tear threshold snaps the stub cleanly away off-screen while the ticket
- *   expands smoothly across the full row.
- * - Immediately after tearing off: triggers `onClaim()` to start the real pass timer,
- *   morphs the giant serif readout live from `15 min` → `14:59` → `14:58`…, and shrinks
- *   a thin olive progress bar across the bottom of the ticket in real time.
+ * Bright minimal porcelain-white perforated PASS ticket with simple tap-to-tear:
+ * - Tapping the right tear-off button cuts it cleanly along the perforation,
+ *   tilts it, and drops it downward with gravity acceleration while fading out.
+ * - Immediately calls `onClaim()` to start the real pass timer, smoothly expands
+ *   the ticket to full width, and morphs `15 min` into a live ticking countdown
+ *   (`14:59` → `14:58`…) with a shrinking sage progress bar.
  */
 @Composable
 fun PerforatedPassTicket(
@@ -376,42 +382,30 @@ fun PerforatedPassTicket(
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val onClaimRef by rememberUpdatedState(onClaim)
 
     val notchRadiusPx = with(density) { 10.dp.toPx() }
-    val cornerRadiusPx = with(density) { 16.dp.toPx() }
-    val dragThresholdPx = with(density) { 58.dp.toPx() }
+    val cornerRadiusPx = with(density) { 18.dp.toPx() }
 
-    val stubOffsetX = remember { Animatable(0f) }
-    val stubOffsetY = remember { Animatable(0f) }
+    val stubFallY = remember { Animatable(0f) }
+    val stubDriftX = remember { Animatable(0f) }
+    val stubRotateDeg = remember { Animatable(0f) }
     val stubAlphaAnim = remember { Animatable(if (isClaimed) 0f else 1f) }
     val stubWidthFraction = remember { Animatable(if (isClaimed) 0f else 1f) }
-    val bodyRecoilX = remember { Animatable(0f) }
+    val bodyRecoilY = remember { Animatable(0f) }
 
-    var tickedHalfway by remember { mutableStateOf(false) }
     var tornOff by remember { mutableStateOf(isClaimed) }
-    var localClaimStartMs by remember { mutableStateOf(0L) }
-    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var tearAnimating by remember { mutableStateOf(false) }
+    var localClaimStartMs by remember { mutableLongStateOf(0L) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    // Synchronize if item comes back already claimed (e.g., state update from ViewModel)
-    androidx.compose.runtime.LaunchedEffect(isClaimed) {
-        if (isClaimed && !tornOff) {
+    LaunchedEffect(isClaimed) {
+        if (isClaimed && !tornOff && !tearAnimating) {
             tornOff = true
             stubAlphaAnim.snapTo(0f)
             stubWidthFraction.snapTo(0f)
         }
     }
-
-    // Gentle idle breathing pull cue while the stub awaits tearing
-    val idleTransition = rememberInfiniteTransition(label = "stub_idle_hint")
-    val idleNudgePx by idleTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 5f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "stub_nudge",
-    )
 
     val totalSeconds = (minutes.coerceAtLeast(1)) * 60L
     val activeExpiryMs = when {
@@ -420,8 +414,7 @@ fun PerforatedPassTicket(
         else -> 0L
     }
 
-    // Live 1-second tick starting the exact instant the stub is torn off
-    androidx.compose.runtime.LaunchedEffect(tornOff, activeExpiryMs) {
+    LaunchedEffect(tornOff, activeExpiryMs) {
         if (!tornOff) return@LaunchedEffect
         nowMs = System.currentTimeMillis()
         while (activeExpiryMs <= 0L || System.currentTimeMillis() < activeExpiryMs + 1000L) {
@@ -432,8 +425,6 @@ fun PerforatedPassTicket(
 
     val remainingSeconds = if (tornOff && activeExpiryMs > 0L) {
         ((activeExpiryMs - nowMs).coerceAtLeast(0L) + 999L) / 1000L
-    } else if (tornOff) {
-        totalSeconds
     } else {
         totalSeconds
     }
@@ -447,71 +438,71 @@ fun PerforatedPassTicket(
     val mainShape = remember(notchRadiusPx, cornerRadiusPx) {
         leftNotchTicketShape(notchRadiusPx, cornerRadiusPx)
     }
-    val stubShape = remember { RoundedCornerShape(16.dp) }
+    val stubShape = remember { RoundedCornerShape(18.dp) }
 
-    val interactive = !tornOff && !isSuperseded
-    val visualAlpha = when {
-        isSuperseded && !tornOff -> 0.42f
-        else -> 1f
-    }
+    val interactive = !tornOff && !tearAnimating && !isSuperseded
+    val visualAlpha = if (isSuperseded && !tornOff) 0.42f else 1f
 
-    val performTearOff: () -> Unit = {
-        if (interactive) {
+    val triggerCutAndFall: () -> Unit = {
+        if (!tornOff && !tearAnimating && !isSuperseded) {
+            tearAnimating = true
             tornOff = true
             localClaimStartMs = System.currentTimeMillis()
             nowMs = localClaimStartMs
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            // Start the real pass timer immediately as the user pulls the ticket!
-            onClaim()
+            // Start the real pass timer immediately on tap
+            onClaimRef()
 
             scope.launch {
-                // Soft paper recoil on the main body
+                // Crisp subtle snip bump on main ticket body
                 launch {
-                    bodyRecoilX.animateTo(
-                        targetValue = with(density) { (-6).dp.toPx() },
-                        animationSpec = tween(90),
+                    bodyRecoilY.animateTo(
+                        targetValue = with(density) { (-3).dp.toPx() },
+                        animationSpec = tween(80),
                     )
-                    bodyRecoilX.animateTo(
+                    bodyRecoilY.animateTo(
                         targetValue = 0f,
-                        animationSpec = spring(dampingRatio = 0.58f, stiffness = Spring.StiffnessMedium),
+                        animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium),
                     )
                 }
-                // Stub detaches cleanly outward, tilts, and fades away
+                // Stub cleanly detaches, tilts, and falls downward with gravity-like acceleration
                 launch {
-                    stubOffsetX.animateTo(
-                        targetValue = with(density) { 170.dp.toPx() },
-                        animationSpec = tween(360, easing = FastOutSlowInEasing),
-                    )
-                }
-                launch {
-                    stubOffsetY.animateTo(
-                        targetValue = with(density) { 58.dp.toPx() },
-                        animationSpec = tween(360, easing = FastOutSlowInEasing),
+                    stubDriftX.animateTo(
+                        targetValue = with(density) { 18.dp.toPx() },
+                        animationSpec = tween(460, easing = FastOutSlowInEasing),
                     )
                 }
                 launch {
+                    stubRotateDeg.animateTo(
+                        targetValue = 26f,
+                        animationSpec = tween(460, easing = FastOutSlowInEasing),
+                    )
+                }
+                launch {
+                    stubFallY.animateTo(
+                        targetValue = with(density) { 190.dp.toPx() },
+                        animationSpec = tween(
+                            durationMillis = 480,
+                            easing = androidx.compose.animation.core.CubicBezierEasing(0.32f, 0.0f, 0.67f, 0.25f),
+                        ),
+                    )
+                }
+                launch {
+                    delay(140L)
                     stubAlphaAnim.animateTo(
                         targetValue = 0f,
-                        animationSpec = tween(290),
+                        animationSpec = tween(320),
                     )
                 }
-                // Smoothly expand main ticket body to full width after stub clears
-                delay(140L)
+                // Expand ticket smoothly to full width after stub drops clear
+                delay(360L)
                 stubWidthFraction.animateTo(
                     targetValue = 0f,
-                    animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
+                    animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
                 )
+                tearAnimating = false
             }
         }
-    }
-
-    val dragProgress = (hypot(stubOffsetX.value, stubOffsetY.value) / dragThresholdPx).coerceIn(0f, 1f)
-    val stubRotation = (stubOffsetX.value * 0.08f + stubOffsetY.value * 0.06f).coerceIn(-12f, 22f)
-    val isDragging = stubOffsetX.value > 0.5f || stubOffsetY.value > 0.5f
-    val displayNudgePx = if (interactive && !isDragging) {
-        with(density) { idleNudgePx.dp.toPx() }
-    } else {
-        0f
     }
 
     val formattedUnclaimed = when {
@@ -527,9 +518,9 @@ fun PerforatedPassTicket(
             val mins = (remainingSeconds % 3600L) / 60L
             val secs = remainingSeconds % 60L
             if (hrs > 0) {
-                String.format(java.util.Locale.US, "%d:%02d:%02d", hrs, mins, secs)
+                String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs)
             } else {
-                String.format(java.util.Locale.US, "%02d:%02d", mins, secs)
+                String.format(Locale.US, "%02d:%02d", mins, secs)
             }
         }
     }
@@ -538,16 +529,16 @@ fun PerforatedPassTicket(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(132.dp)
+            .height(134.dp)
             .alpha(visualAlpha)
             .testTag("pass_ticket_card"),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .offset { IntOffset(x = bodyRecoilX.value.roundToInt(), y = 0) },
+                .graphicsLayer { translationY = bodyRecoilY.value },
         ) {
-            // Left main cream ticket body (smoothly expands to full width once stub detaches)
+            // Bright minimal porcelain-white main ticket body
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -578,10 +569,17 @@ fun PerforatedPassTicket(
                             ),
                             color = GatekeeperTicketMuted,
                         )
+                        val endsAtLabel = remember(tornOff, activeExpiryMs) {
+                            if (tornOff && activeExpiryMs > 0L) {
+                                "Ends " + java.text.SimpleDateFormat("h:mm a", Locale.US).format(java.util.Date(activeExpiryMs))
+                            } else {
+                                appName
+                            }
+                        }
                         Text(
-                            text = appName,
+                            text = endsAtLabel,
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.Normal,
+                                fontWeight = FontWeight.Medium,
                             ),
                             color = GatekeeperTicketMuted,
                             maxLines = 1,
@@ -598,9 +596,8 @@ fun PerforatedPassTicket(
                             targetState = formattedCountdown,
                             transitionSpec = {
                                 if (tornOff) {
-                                    // Crisp subtle vertical clock tick
-                                    (fadeIn(tween(150)) + slideInVertically(tween(150)) { it / 5 }) togetherWith
-                                        (fadeOut(tween(120)) + slideOutVertically(tween(120)) { -it / 5 })
+                                    (fadeIn(tween(140)) + slideInVertically(tween(140)) { it / 5 }) togetherWith
+                                        (fadeOut(tween(110)) + slideOutVertically(tween(110)) { -it / 5 })
                                 } else {
                                     (fadeIn(tween(220)) + slideInVertically { it / 3 }) togetherWith
                                         (fadeOut(tween(150)) + slideOutVertically { -it / 3 })
@@ -613,10 +610,7 @@ fun PerforatedPassTicket(
                                 style = MaterialTheme.typography.displayMedium.copy(
                                     fontFamily = FrauncesFontFamily,
                                     fontWeight = FontWeight.Normal,
-                                    fontSize = when {
-                                        text.length >= 7 -> 38.sp
-                                        else -> 46.sp
-                                    },
+                                    fontSize = if (text.length >= 7) 38.sp else 46.sp,
                                     letterSpacing = (-1.2).sp,
                                     lineHeight = 48.sp,
                                     fontFeatureSettings = "tnum",
@@ -626,32 +620,31 @@ fun PerforatedPassTicket(
                             )
                         }
 
-                        // Thin olive countdown progress bar appears cleanly when the ticket is pulled
                         androidx.compose.animation.AnimatedVisibility(
                             visible = tornOff,
-                            enter = fadeIn(tween(300)),
-                            exit = fadeOut(tween(180)),
+                            enter = fadeIn(tween(240)),
+                            exit = fadeOut(tween(160)),
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(2.5.dp)
+                                    .height(3.dp)
                                     .clip(RoundedCornerShape(999.dp))
-                                    .background(GatekeeperTicketInk.copy(alpha = 0.14f)),
+                                    .background(GatekeeperTicketInk.copy(alpha = 0.09f)),
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth(animatedBarFraction)
-                                        .height(2.5.dp)
+                                        .height(3.dp)
                                         .clip(RoundedCornerShape(999.dp))
-                                        .background(Color(0xFF42523D)),
+                                        .background(GatekeeperTicketAccentBar),
                                 )
                             }
                         }
                     }
                 }
 
-                // Vertical dashed perforation along right tear edge (dissolves cleanly once torn)
+                // Vertical dashed perforation along tear edge
                 if (stubWidthFraction.value > 0.05f) {
                     Canvas(
                         modifier = Modifier
@@ -659,124 +652,75 @@ fun PerforatedPassTicket(
                             .offset(x = 22.dp)
                             .fillMaxHeight()
                             .width(2.dp)
-                            .alpha(stubWidthFraction.value * (1f - dragProgress * 0.4f)),
+                            .alpha(stubWidthFraction.value),
                     ) {
                         drawLine(
-                            color = GatekeeperTicketMuted.copy(alpha = 0.44f),
-                            start = Offset(0f, 10.dp.toPx()),
-                            end = Offset(0f, size.height - 10.dp.toPx()),
-                            strokeWidth = 1.3.dp.toPx(),
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f)),
+                            color = GatekeeperTicketMuted.copy(alpha = 0.36f),
+                            start = Offset(0f, 12.dp.toPx()),
+                            end = Offset(0f, size.height - 12.dp.toPx()),
+                            strokeWidth = 1.4.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 7f)),
                         )
                     }
                 }
             }
 
-            // Gap + Right tear-off stub ("PULL →"), collapsing smoothly to 0 after tearing away
+            // Tap-to-tear falling stub button
             if (stubWidthFraction.value > 0.01f) {
-                Spacer(modifier = Modifier.width((6.dp * stubWidthFraction.value)))
+                Spacer(modifier = Modifier.width(6.dp * stubWidthFraction.value))
 
-                Box(
+                Surface(
+                    onClick = triggerCutAndFall,
+                    enabled = interactive,
+                    shape = stubShape,
+                    color = GatekeeperTicketStubBg,
                     modifier = Modifier
-                        .width((92.dp * stubWidthFraction.value))
+                        .zIndex(2f)
+                        .width(96.dp * stubWidthFraction.value)
                         .fillMaxHeight()
-                        .offset {
-                            IntOffset(
-                                x = (stubOffsetX.value + displayNudgePx).roundToInt(),
-                                y = stubOffsetY.value.roundToInt(),
-                            )
+                        .graphicsLayer {
+                            translationX = stubDriftX.value
+                            translationY = stubFallY.value
+                            rotationZ = stubRotateDeg.value
+                            alpha = stubAlphaAnim.value
                         }
-                        .rotate(stubRotation)
-                        .alpha(stubAlphaAnim.value)
-                        .clip(stubShape)
-                        .background(GatekeeperTicketCream)
-                        .pointerInput(interactive) {
-                            if (!interactive) return@pointerInput
-                            detectDragGestures(
-                                onDragEnd = {
-                                    val dist = hypot(stubOffsetX.value, stubOffsetY.value)
-                                    if (dist >= dragThresholdPx) {
-                                        performTearOff()
-                                    } else {
-                                        tickedHalfway = false
-                                        scope.launch {
-                                            launch {
-                                                stubOffsetX.animateTo(
-                                                    0f,
-                                                    spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
-                                                )
-                                            }
-                                            launch {
-                                                stubOffsetY.animateTo(
-                                                    0f,
-                                                    spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
-                                                )
-                                            }
-                                        }
-                                    }
-                                },
-                                onDragCancel = {
-                                    tickedHalfway = false
-                                    scope.launch {
-                                        launch { stubOffsetX.animateTo(0f, spring(dampingRatio = 0.7f)) }
-                                        launch { stubOffsetY.animateTo(0f, spring(dampingRatio = 0.7f)) }
-                                    }
-                                },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    val nextX = (stubOffsetX.value + dragAmount.x).coerceIn(-6f, 200f)
-                                    val nextY = (stubOffsetY.value + dragAmount.y).coerceIn(-12f, 160f)
-                                    scope.launch {
-                                        stubOffsetX.snapTo(nextX)
-                                        stubOffsetY.snapTo(nextY)
-                                    }
-                                    val dist = hypot(nextX, nextY)
-                                    if (dist >= dragThresholdPx * 0.50f && !tickedHalfway) {
-                                        tickedHalfway = true
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
-                                },
-                            )
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "Tap to tear off pass for $appName"
                         }
-                        .clickable(enabled = interactive) { performTearOff() }
                         .testTag("pass_ticket_pull_stub"),
-                    contentAlignment = Alignment.Center,
                 ) {
                     Column(
+                        modifier = Modifier.fillMaxSize(),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.Center,
                     ) {
                         Text(
-                            text = "PULL",
+                            text = "TEAR",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 1.4.sp,
+                                letterSpacing = 1.5.sp,
                                 fontSize = 10.sp,
                             ),
                             color = GatekeeperTicketMuted,
                             maxLines = 1,
                         )
+                        Spacer(modifier = Modifier.height(7.dp))
                         Box(
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    if (dragProgress > 0.30f) {
-                                        GatekeeperSageBubble
-                                    } else {
-                                        GatekeeperTicketStubCircle.copy(alpha = 0.80f)
-                                    },
-                                )
+                                .background(GatekeeperTicketStubCircle)
                                 .border(
                                     width = 1.dp,
-                                    color = GatekeeperTicketInk.copy(alpha = 0.25f),
+                                    color = GatekeeperTicketAccentBar.copy(alpha = 0.28f),
                                     shape = CircleShape,
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                contentDescription = "Pull to start pass",
+                                contentDescription = null,
                                 tint = GatekeeperTicketInk,
                                 modifier = Modifier.size(18.dp),
                             )

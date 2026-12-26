@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,6 +64,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -86,6 +89,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.GatekeeperDecision
 import com.example.data.GuardedAppEntity
 import com.example.data.formatClock
+import com.example.ui.theme.FrauncesFontFamily
 import com.example.ui.theme.GatekeeperAiBubble
 import com.example.ui.theme.GatekeeperAiText
 import com.example.ui.theme.GatekeeperBgBottom
@@ -93,12 +97,16 @@ import com.example.ui.theme.GatekeeperBgMid
 import com.example.ui.theme.GatekeeperBgTop
 import com.example.ui.theme.GatekeeperCloseBg
 import com.example.ui.theme.GatekeeperHeaderPill
+import com.example.ui.theme.GatekeeperHoldAccent
+import com.example.ui.theme.GatekeeperHoldCardBg
+import com.example.ui.theme.GatekeeperHoldGlowTop
 import com.example.ui.theme.GatekeeperInputBg
 import com.example.ui.theme.GatekeeperInputBorder
 import com.example.ui.theme.GatekeeperMutedText
 import com.example.ui.theme.GatekeeperSageBubble
 import com.example.ui.theme.GatekeeperSageInk
 import com.example.ui.theme.GatekeeperSendIdleBg
+import com.example.ui.theme.GatekeeperTicketInk
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import kotlinx.coroutines.delay
 
@@ -171,6 +179,7 @@ fun GatekeeperChatExperience(
             ThresholdReachedGate(
                 appName = appName,
                 reasonLabel = reasonLabel,
+                gatekeeperName = gatekeeperName,
                 onCheckIn = { showingGate = false },
                 onNotNow = onClose,
             )
@@ -222,17 +231,27 @@ private fun GatekeeperConversationSurface(
     var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
-    // Identify the latest PASS ticket so older negotiated tickets gently dim
-    val latestPassMessageId = remember(messages) {
-        messages.lastOrNull {
-            it is GatekeeperChatItem.AiMessage && it.decision == GatekeeperDecision.PASS && it.passMinutes > 0
-        }?.id
-    }
-    val latestWaitMessageId = remember(messages) {
-        messages.lastOrNull {
-            it is GatekeeperChatItem.AiMessage && it.decision == GatekeeperDecision.WAIT && it.waitSeconds > 0
-        }?.id
-    }
+    // Identify the latest PASS ticket so older negotiated tickets gently dim.
+    // Read directly (not remember(messages)) so in-place SnapshotStateList mutations always re-evaluate.
+    val latestPassMessageId = messages.lastOrNull {
+        it is GatekeeperChatItem.AiMessage && it.decision == GatekeeperDecision.PASS && it.passMinutes > 0
+    }?.id
+    val latestWaitMessageId = messages.lastOrNull {
+        it is GatekeeperChatItem.AiMessage && it.decision == GatekeeperDecision.WAIT && it.waitSeconds > 0
+    }?.id
+    val latestAiDecision = (messages.lastOrNull { it is GatekeeperChatItem.AiMessage } as? GatekeeperChatItem.AiMessage)?.decision
+    val isHoldAmbience = latestAiDecision == GatekeeperDecision.HOLD
+
+    val topGlowColor by animateColorAsState(
+        targetValue = if (isHoldAmbience) GatekeeperHoldGlowTop else GatekeeperBgTop,
+        animationSpec = tween(durationMillis = 520),
+        label = "hold_glow_top",
+    )
+    val midGlowColor by animateColorAsState(
+        targetValue = if (isHoldAmbience) Color(0xFF1A1210) else GatekeeperBgMid,
+        animationSpec = tween(durationMillis = 520),
+        label = "hold_glow_mid",
+    )
 
     // Smooth auto-scroll to newest bubble or ticket
     LaunchedEffect(messages.size, isThinking) {
@@ -258,8 +277,8 @@ private fun GatekeeperConversationSurface(
             .background(
                 Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.0f to GatekeeperBgTop,
-                        0.32f to GatekeeperBgMid,
+                        0.0f to topGlowColor,
+                        0.34f to midGlowColor,
                         0.72f to GatekeeperBgBottom,
                         1.0f to GatekeeperBgBottom,
                     )
@@ -308,17 +327,33 @@ private fun GatekeeperConversationSurface(
                     Surface(
                         modifier = Modifier.align(Alignment.Center),
                         shape = RoundedCornerShape(999.dp),
-                        color = GatekeeperHeaderPill.copy(alpha = 0.86f),
+                        color = GatekeeperHeaderPill.copy(alpha = 0.88f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
                     ) {
-                        Text(
-                            text = "$gatekeeperName \u00B7 Check In",
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = GatekeeperAiText,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
-                            maxLines = 1,
-                        )
+                        Column(
+                            modifier = Modifier.padding(horizontal = 22.dp, vertical = 7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = gatekeeperName,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp,
+                                    lineHeight = 16.sp,
+                                ),
+                                color = GatekeeperAiText,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = "Check In \u00B7 $appName",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    lineHeight = 13.sp,
+                                ),
+                                color = GatekeeperMutedText,
+                                maxLines = 1,
+                            )
+                        }
                     }
 
                     // Subtle SOS link on the right for urgent access without clutter
@@ -340,9 +375,12 @@ private fun GatekeeperConversationSurface(
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))
+                val openedClock = remember {
+                    java.text.SimpleDateFormat("h:mm a", java.util.Locale.US).format(java.util.Date())
+                }
                 Text(
-                    text = "$appName \u00B7 $reasonLabel",
-                    style = MaterialTheme.typography.labelMedium.copy(
+                    text = "$reasonLabel \u00B7 $openedClock",
+                    style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.Normal,
                     ),
                     color = GatekeeperMutedText,
@@ -388,19 +426,30 @@ private fun GatekeeperConversationSurface(
                 if (messages.isEmpty() && !isThinking) {
                     Column(
                         modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(horizontal = 36.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                            .fillMaxSize()
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        horizontalAlignment = Alignment.Start,
                     ) {
-                        Text(
-                            text = "Tell me why you need $appName\nand for how long.",
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                lineHeight = 24.sp,
+                        Surface(
+                            shape = RoundedCornerShape(
+                                topStart = 20.dp,
+                                topEnd = 20.dp,
+                                bottomStart = 8.dp,
+                                bottomEnd = 20.dp,
                             ),
-                            color = GatekeeperMutedText.copy(alpha = 0.78f),
-                            textAlign = TextAlign.Center,
-                        )
+                            color = GatekeeperAiBubble,
+                            modifier = Modifier.widthIn(max = 300.dp),
+                        ) {
+                            Text(
+                                text = "You\u2019ve hit your $appName Threshold. What do you need it for?",
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontSize = 15.5.sp,
+                                    lineHeight = 21.sp,
+                                ),
+                                color = GatekeeperAiText,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            )
+                        }
                     }
                 } else {
                     LazyColumn(
@@ -536,12 +585,11 @@ private fun GatekeeperConversationSurface(
                                                 )
                                             }
 
-                                            // Gentle Hold card
+                                            // Warm cream Hold card matching "That's a Hold." reference
                                             if (item.decision == GatekeeperDecision.HOLD) {
                                                 SereneHoldCard(
-                                                    alternative = item.alternativeSuggestion,
+                                                    appName = appName,
                                                     onGoBack = onClose,
-                                                    onOpenFocus = onOpenFocus,
                                                 )
                                             }
                                         }
@@ -799,56 +847,127 @@ private fun SereneWaitCard(
 
 @Composable
 private fun SereneHoldCard(
-    alternative: String,
+    appName: String,
     onGoBack: () -> Unit,
-    onOpenFocus: (() -> Unit)?,
 ) {
+    var remainingSeconds by remember { mutableIntStateOf(300) }
+    LaunchedEffect(Unit) {
+        while (remainingSeconds > 0) {
+            delay(1_000L)
+            remainingSeconds -= 1
+        }
+    }
+    val mins = remainingSeconds / 60
+    val secs = remainingSeconds % 60
+    val countdownLabel = "$mins:${secs.toString().padStart(2, '0')}"
+
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = GatekeeperAiBubble,
-        border = BorderStroke(1.dp, GatekeeperInputBorder),
-        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = GatekeeperHoldCardBg,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("gatekeeper_hold_card"),
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 18.dp),
         ) {
-            if (alternative.isNotBlank()) {
-                Text(
-                    text = alternative,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = GatekeeperMutedText,
-                )
-            }
+            // Top row: coral HOLD label on left, AppName + Lock icon on right
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                OutlinedButton(
-                    onClick = onGoBack,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp),
-                    shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, GatekeeperInputBorder),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = GatekeeperAiText),
+                Text(
+                    text = "HOLD",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.6.sp,
+                        fontSize = 11.5.sp,
+                    ),
+                    color = GatekeeperHoldAccent,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Text("Not now")
-                }
-                if (onOpenFocus != null) {
-                    Button(
-                        onClick = onOpenFocus,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
-                        shape = RoundedCornerShape(999.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = GatekeeperSageBubble,
-                            contentColor = GatekeeperSageInk,
+                    Text(
+                        text = appName,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 12.sp,
                         ),
-                    ) {
-                        Text("Focus 5m")
-                    }
+                        color = Color(0xFF7D6960),
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = "$appName locked",
+                        tint = GatekeeperHoldAccent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = "Not right now",
+                style = MaterialTheme.typography.displaySmall.copy(
+                    fontFamily = FrauncesFontFamily,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 31.sp,
+                    letterSpacing = (-0.6).sp,
+                ),
+                color = GatekeeperTicketInk,
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(GatekeeperTicketInk.copy(alpha = 0.14f)),
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = countdownLabel,
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontFamily = FrauncesFontFamily,
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 26.sp,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = GatekeeperTicketInk,
+                )
+
+                Button(
+                    onClick = onGoBack,
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = GatekeeperTicketInk,
+                        contentColor = GatekeeperHoldCardBg,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("gatekeeper_hold_done_button"),
+                ) {
+                    Text(
+                        text = "Done",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 14.sp,
+                        ),
+                    )
                 }
             }
         }

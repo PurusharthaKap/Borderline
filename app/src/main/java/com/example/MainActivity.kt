@@ -77,7 +77,7 @@ import kotlinx.coroutines.launch
 private val THRESHOLD_TABS = listOf(
     FloatingNavItem("focus", "Focus", Icons.Rounded.Spa, Icons.Outlined.Spa),
     FloatingNavItem("apps", "Apps", Icons.Rounded.Shield, Icons.Outlined.Shield),
-    FloatingNavItem("activity", "Activity", Icons.Rounded.BarChart, Icons.Outlined.BarChart),
+    FloatingNavItem("insights", "Insights", Icons.Rounded.BarChart, Icons.Outlined.BarChart),
     FloatingNavItem("gatekeeper", "Gatekeeper", Icons.Rounded.Tune, Icons.Outlined.Tune),
 )
 
@@ -113,6 +113,7 @@ private fun ThresholdApp(viewModel: ThresholdViewModel) {
     val recentEmergencyLogs by viewModel.recentEmergencyLogs.collectAsStateWithLifecycle()
     val hasUsageAccess by viewModel.hasUsageAccess.collectAsStateWithLifecycle()
     val hasOverlayPermission by viewModel.hasOverlayPermission.collectAsStateWithLifecycle()
+    val deviceUsageMinutes by viewModel.deviceUsageMinutes.collectAsStateWithLifecycle()
     val nowMs by viewModel.nowMs.collectAsStateWithLifecycle()
     val chatState by viewModel.chatState.collectAsStateWithLifecycle()
     val selectedCheckInPkg by viewModel.selectedCheckInAppPkg.collectAsStateWithLifecycle()
@@ -245,12 +246,14 @@ private fun ThresholdApp(viewModel: ThresholdViewModel) {
                                     preferences = preferences,
                                     apps = apps,
                                     installedApps = installedApps,
+                                    deviceUsageMinutes = deviceUsageMinutes,
                                     hasUsageAccess = hasUsageAccess,
                                     hasOverlayPermission = hasOverlayPermission,
                                     protectionEnabled = preferences.protectionEnabled,
                                     nowMs = nowMs,
                                     onToggleProtection = viewModel::setProtectionEnabled,
                                     onToggleGuarded = viewModel::toggleAppGuarded,
+                                    onUpdateDailyLimit = viewModel::updateAppDailyLimit,
                                     onAddInstalledApp = viewModel::addInstalledApp,
                                     onAddCustomApp = viewModel::addCustomApp,
                                     onRemoveApp = viewModel::removeApp,
@@ -260,10 +263,10 @@ private fun ThresholdApp(viewModel: ThresholdViewModel) {
                                 2 -> TodayScreen(
                                     preferences = preferences,
                                     apps = apps,
+                                    deviceUsageMinutes = deviceUsageMinutes,
                                     recentCheckIns = recentCheckIns,
                                     recentFocusSessions = recentFocusSessions,
                                     nowMs = nowMs,
-                                    onOpenCheckIn = openCheckInFor,
                                     onOpenEmergencySheet = { showEmergencySheet = true },
                                     onEndEmergencyPass = viewModel::endEmergencyPassEarly,
                                     onEndAppPass = viewModel::endActiveAppPassEarly,

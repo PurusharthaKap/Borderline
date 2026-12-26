@@ -18,8 +18,10 @@ import com.example.data.PreferencesRepository
 import com.example.data.ThresholdDatabase
 import com.example.data.ThresholdLocalRepository
 import com.example.data.UsageStatsHelper
+import com.example.data.todayDateKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -31,8 +33,12 @@ class GatekeeperMonitorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private lateinit var localRepo: ThresholdLocalRepository
     private lateinit var prefsRepo: PreferencesRepository
-    private var lastHandledPackage: String? = null
-    private var lastHandledAtMs: Long = 0L
+
+    private var monitorJob: Job? = null
+    private var trackedForegroundPkg: String? = null
+    private var lastEventTimestampMs: Long = 0L
+    private var lastLaunchAttemptPkg: String? = null
+    private var lastLaunchAttemptMs: Long = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -59,74 +65,127 @@ class GatekeeperMonitorService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
 
-        startMonitoringLoop()
+        ensureMonitoringLoop()
         return START_STICKY
     }
 
-    private fun startMonitoringLoop() {
-        scope.launch {
+    private fun ensureMonitoringLoop() {
+        if (monitorJob?.isActive == true) return
+        monitorJob = scope.launch {
             while (isActive) {
+                var nextDelayMs = ACTIVE_POLL_INTERVAL_MS
                 try {
-                    val now = System.currentTimeMillis()
-                    if (UsageStatsHelper.hasUsageAccess(applicationContext) &&
+                    val interactive = UsageStatsHelper.isScreenInteractive(applicationContext)
+                    if (!interactive) {
+                        nextDelayMs = IDLE_POLL_INTERVAL_MS
+                    } else if (
+                        UsageStatsHelper.hasUsageAccess(applicationContext) &&
                         UsageStatsHelper.hasOverlayPermission(applicationContext)
                     ) {
-                        val fgPkg = UsageStatsHelper.queryLatestForegroundPackage(applicationContext)
+                        val poll = UsageStatsHelper.queryForegroundPackageSince(
+                            context = applicationContext,
+                            sinceMs = lastEventTimestampMs,
+                            previousPackage = trackedForegroundPkg,
+                        )
+                        val prevPkg = trackedForegroundPkg
+                        trackedForegroundPkg = poll.activePackage
+                        lastEventTimestampMs = poll.lastEventTimeMs
+
+                        val fgPkg = trackedForegroundPkg
+                        val now = System.currentTimeMillis()
+
+                        // Any switch to a different app (including Home launcher or Recents)
+                        // immediately resets the short dismiss transition and launch debounce so
+                        // reopening a guarded app ALWAYS prompts Gatekeeper right away.
+                        if (fgPkg != null && fgPkg != packageName && fgPkg != prevPkg) {
+                            if (fgPkg != dismissTransitionPackage) {
+                                dismissTransitionPackage = null
+                                dismissTransitionUntilMs = 0L
+                            }
+                            if (fgPkg != lastLaunchAttemptPkg) {
+                                lastLaunchAttemptPkg = null
+                                lastLaunchAttemptMs = 0L
+                            }
+                        }
+
                         if (fgPkg != null && fgPkg != packageName) {
                             val prefs = prefsRepo.preferencesFlow.first()
-                            val emergencyActive = prefs.isEmergencyActive(now)
-                            val passActiveForPkg = prefs.isPassActiveFor(fgPkg, now)
-                            val cooldownActive = suppressedPackage == fgPkg && now < suppressedUntilMs
-                            val recentlyHandled = lastHandledPackage == fgPkg && (now - lastHandledAtMs) < 4_000L
 
-                            if (!emergencyActive && !passActiveForPkg && !cooldownActive && !recentlyHandled) {
+                            // Check both persisted DataStore state AND live in-memory pass cache
+                            // (eliminates any DataStore write latency right after claiming/clearing a pass).
+                            val emergencyActive = prefs.isEmergencyActive(now) || liveEmergencyExpiresAtMs > now
+                            val livePassMatches = livePassPackage == fgPkg && livePassExpiresAtMs > now
+                            val passActiveForPkg = prefs.isPassActiveFor(fgPkg, now) || livePassMatches
+
+                            // Clear stale live cache once expired so we don't keep comparing against it.
+                            val livePassExpiredForPkg = livePassPackage == fgPkg && livePassExpiresAtMs in 1..now
+                            val persistedPassExpiredForPkg =
+                                prefs.activePassPackage == fgPkg && prefs.activePassExpiresAtMs in 1..now
+
+                            val overlayOpenForPkg = overlayVisibleForPackage == fgPkg
+                            val dismissTransitionActive =
+                                dismissTransitionPackage == fgPkg && now < dismissTransitionUntilMs
+                            val launchInFlight =
+                                lastLaunchAttemptPkg == fgPkg && (now - lastLaunchAttemptMs) < LAUNCH_IN_FLIGHT_DEBOUNCE_MS
+
+                            if (passActiveForPkg || emergencyActive) {
+                                // While permission is granted, allow free entry and reset launch debounce
+                                // so the exact moment the pass ends, Gatekeeper pops right back up.
+                                lastLaunchAttemptPkg = null
+                                lastLaunchAttemptMs = 0L
+                                dismissTransitionPackage = null
+                                dismissTransitionUntilMs = 0L
+                            } else if (!overlayOpenForPkg && !dismissTransitionActive && !launchInFlight) {
                                 val guardedApp = localRepo.getGuardedAppsSnapshot()
                                     .firstOrNull { it.packageName == fgPkg && it.isGuarded }
                                 if (guardedApp != null) {
                                     val isFocusBlock = prefs.isFocusBlockActive(now)
+                                    val justExpiredPass = livePassExpiredForPkg || persistedPassExpiredForPkg
                                     val deviceMinutes = UsageStatsHelper
                                         .queryTodayUsageMinutes(applicationContext)[fgPkg] ?: 0
-                                    val passMinutes = if (guardedApp.passDateKey == com.example.data.todayDateKey(now)) {
+                                    val passMinutes = if (guardedApp.passDateKey == todayDateKey(now)) {
                                         guardedApp.passMinutesToday
                                     } else {
                                         0
                                     }
                                     val usedMinutes = maxOf(deviceMinutes, passMinutes)
+                                    val limitMinutes = guardedApp.dailyLimitMinutes
+                                    val limitReached = limitMinutes <= 0 || deviceMinutes >= limitMinutes
 
-                                    lastHandledPackage = fgPkg
-                                    lastHandledAtMs = now
-                                    val reasonLabel = if (isFocusBlock) {
-                                        "Focus session active"
-                                    } else {
-                                        "Permission required"
+                                    if (isFocusBlock || limitReached || justExpiredPass) {
+                                        lastLaunchAttemptPkg = fgPkg
+                                        lastLaunchAttemptMs = now
+                                        val reasonLabel = when {
+                                            isFocusBlock -> "Focus session active"
+                                            justExpiredPass -> "Pass expired"
+                                            limitMinutes > 0 -> "Daily limit reached (${limitMinutes}m)"
+                                            else -> "Permission required"
+                                        }
+                                        val overlayIntent = Intent(
+                                            applicationContext,
+                                            GatekeeperOverlayActivity::class.java,
+                                        ).apply {
+                                            addFlags(
+                                                Intent.FLAG_ACTIVITY_NEW_TASK or
+                                                    Intent.FLAG_ACTIVITY_CLEAR_TASK
+                                            )
+                                            putExtra(GatekeeperOverlayActivity.EXTRA_PACKAGE_NAME, guardedApp.packageName)
+                                            putExtra(GatekeeperOverlayActivity.EXTRA_APP_NAME, guardedApp.displayName)
+                                            putExtra(GatekeeperOverlayActivity.EXTRA_IS_FOCUS_BLOCK, isFocusBlock)
+                                            putExtra(GatekeeperOverlayActivity.EXTRA_REASON_LABEL, reasonLabel)
+                                            putExtra(GatekeeperOverlayActivity.EXTRA_USED_MINUTES, usedMinutes)
+                                            putExtra(GatekeeperOverlayActivity.EXTRA_LIMIT_MINUTES, limitMinutes)
+                                        }
+                                        startActivity(overlayIntent)
                                     }
-                                    val overlayIntent = Intent(
-                                        applicationContext,
-                                        GatekeeperOverlayActivity::class.java
-                                    ).apply {
-                                        addFlags(
-                                            Intent.FLAG_ACTIVITY_NEW_TASK or
-                                                Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                                                Intent.FLAG_ACTIVITY_CLEAR_TOP
-                                        )
-                                        putExtra(GatekeeperOverlayActivity.EXTRA_PACKAGE_NAME, guardedApp.packageName)
-                                        putExtra(GatekeeperOverlayActivity.EXTRA_APP_NAME, guardedApp.displayName)
-                                        putExtra(GatekeeperOverlayActivity.EXTRA_IS_FOCUS_BLOCK, isFocusBlock)
-                                        putExtra(GatekeeperOverlayActivity.EXTRA_REASON_LABEL, reasonLabel)
-                                        putExtra(GatekeeperOverlayActivity.EXTRA_USED_MINUTES, usedMinutes)
-                                        putExtra(GatekeeperOverlayActivity.EXTRA_LIMIT_MINUTES, 0)
-                                    }
-                                    startActivity(overlayIntent)
                                 }
-                            } else if (fgPkg != lastHandledPackage && !cooldownActive) {
-                                lastHandledPackage = null
                             }
                         }
                     }
                 } catch (_: Exception) {
                     // Keep monitoring resilient without crashing the foreground service
                 }
-                delay(1200L)
+                delay(nextDelayMs)
             }
         }
     }
@@ -167,6 +226,8 @@ class GatekeeperMonitorService : Service() {
     }
 
     override fun onDestroy() {
+        monitorJob?.cancel()
+        monitorJob = null
         scope.cancel()
         super.onDestroy()
     }
@@ -176,17 +237,73 @@ class GatekeeperMonitorService : Service() {
     companion object {
         private const val CHANNEL_ID = "threshold_guard"
         private const val NOTIFICATION_ID = 4091
+        private const val ACTIVE_POLL_INTERVAL_MS = 600L
+        private const val IDLE_POLL_INTERVAL_MS = 1_500L
+        private const val LAUNCH_IN_FLIGHT_DEBOUNCE_MS = 1_500L
+        private const val DISMISS_TRANSITION_MS = 2_000L
         const val ACTION_STOP = "com.example.action.STOP_GUARD"
 
         @Volatile
-        private var suppressedPackage: String? = null
+        private var overlayVisibleForPackage: String? = null
 
         @Volatile
-        private var suppressedUntilMs: Long = 0L
+        private var dismissTransitionPackage: String? = null
 
-        fun suppressTemporarily(packageName: String, durationMs: Long = 10_000L) {
-            suppressedPackage = packageName
-            suppressedUntilMs = System.currentTimeMillis() + durationMs
+        @Volatile
+        private var dismissTransitionUntilMs: Long = 0L
+
+        @Volatile
+        private var livePassPackage: String? = null
+
+        @Volatile
+        private var livePassExpiresAtMs: Long = 0L
+
+        @Volatile
+        private var liveEmergencyExpiresAtMs: Long = 0L
+
+        fun setOverlayVisible(packageName: String) {
+            overlayVisibleForPackage = packageName
+        }
+
+        fun clearOverlayVisible(packageName: String) {
+            if (overlayVisibleForPackage == packageName) {
+                overlayVisibleForPackage = null
+            }
+        }
+
+        fun onUserDismissedOverlay(packageName: String) {
+            dismissTransitionPackage = packageName
+            dismissTransitionUntilMs = System.currentTimeMillis() + DISMISS_TRANSITION_MS
+            clearOverlayVisible(packageName)
+        }
+
+        fun onPassGranted(packageName: String, expiresAtMs: Long) {
+            livePassPackage = packageName
+            livePassExpiresAtMs = expiresAtMs
+            if (dismissTransitionPackage == packageName) {
+                dismissTransitionPackage = null
+                dismissTransitionUntilMs = 0L
+            }
+        }
+
+        fun onPassCleared() {
+            livePassPackage = null
+            livePassExpiresAtMs = 0L
+        }
+
+        fun onEmergencyGranted(expiresAtMs: Long) {
+            liveEmergencyExpiresAtMs = expiresAtMs
+            dismissTransitionPackage = null
+            dismissTransitionUntilMs = 0L
+        }
+
+        fun onEmergencyCleared() {
+            liveEmergencyExpiresAtMs = 0L
+        }
+
+        fun suppressTemporarily(packageName: String, durationMs: Long = DISMISS_TRANSITION_MS) {
+            dismissTransitionPackage = packageName
+            dismissTransitionUntilMs = System.currentTimeMillis() + durationMs.coerceAtMost(DISMISS_TRANSITION_MS)
         }
 
         fun start(context: Context) {

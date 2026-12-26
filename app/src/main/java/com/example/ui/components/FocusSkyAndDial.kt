@@ -64,33 +64,33 @@ private data class SkyKeyframe(
 )
 
 private val SKY_KEYFRAMES = listOf(
-    // 0.00 — Sunrise / Dawn: soft peach-rose horizon, calm sage-lavender sky
+    // 0.00 — Sunrise / Dawn: pale dusty-blue zenith, warm cream horizon, soft lavender-peach ridges
     SkyKeyframe(
         phase = 0.00f,
-        skyTop = Color(0xFF7D8C93),
-        skyMid = Color(0xFFBBAEA8),
-        skyHorizon = Color(0xFFE7CBB3),
-        sunColor = Color(0xFFFFE1BC),
-        hillFar = Color(0xFF9E989B),
-        hillMid = Color(0xFF797B7C),
-        hillNear = Color(0xFF535B57),
-        forestDark = Color(0xFF333D37),
-        mistAlpha = 0.44f,
-        horizonLineAlpha = 0.22f,
+        skyTop = Color(0xFF9CB4C9),
+        skyMid = Color(0xFFD5D4D0),
+        skyHorizon = Color(0xFFF0D5BE),
+        sunColor = Color(0xFFFFF0D2),
+        hillFar = Color(0xFFC2ABB6),
+        hillMid = Color(0xFFA79EB1),
+        hillNear = Color(0xFF838490),
+        forestDark = Color(0xFF5D666A),
+        mistAlpha = 0.50f,
+        horizonLineAlpha = 0.28f,
     ),
-    // 0.26 — Morning: serene misty sage daylight
+    // 0.26 — Morning: serene misty sage-lavender daylight
     SkyKeyframe(
         phase = 0.26f,
-        skyTop = MistSkyTop,
-        skyMid = MistSkyMid,
-        skyHorizon = MistSkyHorizon,
+        skyTop = Color(0xFF8EA7B3),
+        skyMid = Color(0xFFC3CCC8),
+        skyHorizon = Color(0xFFE1DACB),
         sunColor = MistSunGlow,
-        hillFar = MistHillFar,
-        hillMid = MistHillMid,
-        hillNear = MistHillNear,
-        forestDark = MistForestDark,
-        mistAlpha = 0.42f,
-        horizonLineAlpha = 0.22f,
+        hillFar = Color(0xFFA8AEB2),
+        hillMid = Color(0xFF899592),
+        hillNear = Color(0xFF63736B),
+        forestDark = Color(0xFF42524B),
+        mistAlpha = 0.44f,
+        horizonLineAlpha = 0.24f,
     ),
     // 0.50 — Afternoon: crisp open dusty teal-sage clarity
     SkyKeyframe(
