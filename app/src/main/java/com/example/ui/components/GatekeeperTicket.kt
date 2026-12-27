@@ -146,7 +146,7 @@ fun ThresholdDoorwayGlyph(
 }
 
 /**
- * Calm dark forest-moss "You've reached your Threshold." gate screen shown when
+ * Calm dark forest-moss "You've reached your Borderline." gate screen shown when
  * a guarded app hits its daily limit or during an active Focus Session.
  */
 @Composable
@@ -225,9 +225,9 @@ fun ThresholdReachedGate(
             Spacer(modifier = Modifier.height(26.dp))
             Text(
                 text = if (reasonLabel.contains("expired", ignoreCase = true)) {
-                    "$appName is past its\nThreshold."
+                    "$appName is past its\nBorderline."
                 } else {
-                    "You\u2019ve reached your\nThreshold."
+                    "You\u2019ve reached your\nBorderline."
                 },
                 style = MaterialTheme.typography.headlineMedium.copy(
                     fontFamily = FrauncesFontFamily,
@@ -276,7 +276,7 @@ fun ThresholdReachedGate(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(56.dp)
-                        .testTag("threshold_gate_checkin_button"),
+                        .testTag("borderline_gate_checkin_button"),
                     shape = RoundedCornerShape(999.dp),
                     color = GatekeeperSageBubble,
                     contentColor = GatekeeperSageInk,
@@ -299,7 +299,7 @@ fun ThresholdReachedGate(
                 },
                 modifier = Modifier
                     .height(48.dp)
-                    .testTag("threshold_gate_not_now_button"),
+                    .testTag("borderline_gate_not_now_button"),
             ) {
                 Text(
                     text = "Close",

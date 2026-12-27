@@ -29,6 +29,8 @@ class PreferencesRepository(private val context: Context) {
         val ACTIVE_PASS_MINUTES = intPreferencesKey("active_pass_minutes")
         val SHARE_SINGLE_APP_LIMIT = booleanPreferencesKey("share_single_app_limit")
         val PROTECTION_ENABLED = booleanPreferencesKey("protection_enabled")
+        val PROTECTION_USER_PAUSED = booleanPreferencesKey("protection_user_paused")
+        val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val FOCUS_BLOCK_ACTIVE = booleanPreferencesKey("focus_block_active")
         val FOCUS_ENDS_MS = longPreferencesKey("focus_ends_ms")
         val FOCUS_SKY_MODE = stringPreferencesKey("focus_sky_mode")
@@ -77,9 +79,24 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    val isProtectionUserPausedFlow: Flow<Boolean> = context.thresholdDataStore.data.map { prefs ->
+        prefs[Keys.PROTECTION_USER_PAUSED] ?: false
+    }
+
+    val onboardingCompletedFlow: Flow<Boolean> = context.thresholdDataStore.data.map { prefs ->
+        prefs[Keys.ONBOARDING_COMPLETED] ?: false
+    }
+
+    suspend fun setOnboardingCompleted(completed: Boolean = true) {
+        context.thresholdDataStore.edit { prefs ->
+            prefs[Keys.ONBOARDING_COMPLETED] = completed
+        }
+    }
+
     suspend fun setProtectionEnabled(enabled: Boolean) {
         context.thresholdDataStore.edit { prefs ->
             prefs[Keys.PROTECTION_ENABLED] = enabled
+            prefs[Keys.PROTECTION_USER_PAUSED] = !enabled
         }
     }
 

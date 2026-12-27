@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/img_threshold_icon_1798271027277"
+        android:drawable="@drawable/ic_borderline_app_icon_1798356868192"
         android:gravity="center" />
 </layer-list>

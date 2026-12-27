@@ -56,35 +56,64 @@ import com.example.ui.theme.ThresholdMonogramBg
 import com.example.ui.theme.ThresholdMonogramText
 
 /**
- * Iconic compact Threshold split-semicircle mark from the gate screen:
- * left filled sage semicircle, crisp vertical doorway divider, right hollow arc.
+ * Iconic compact Borderline monogram mark matching the launcher icon:
+ * tall brushed gold vertical border bar paired with balanced sage/ivory B loops.
  */
 @Composable
 fun ThresholdSplitLogo(
     modifier: Modifier = Modifier,
-    leftFill: Color = GatekeeperSageBubble,
-    rightStroke: Color = GatekeeperSageBubble,
-    dividerColor: Color = GatekeeperSageBubble,
+    leftFill: Color = com.example.ui.theme.ThresholdGold,
+    rightStroke: Color = com.example.ui.theme.GatekeeperAiText,
+    dividerColor: Color = com.example.ui.theme.ThresholdGold,
 ) {
     Canvas(modifier = modifier) {
-        val d = minOf(size.width, size.height)
-        val strokePx = d * 0.085f
-        val r = (d - strokePx) / 2f
-        val center = Offset(size.width / 2f, size.height / 2f)
+        val w = size.width
+        val h = size.height
+        val barWidth = w * 0.11f
+        val barHeight = h * 0.80f
+        val topY = (h - barHeight) / 2f
+        val strokeW = w * 0.105f
+        val barX = w * 0.19f
+        val gap = w * 0.08f
+        val loopsLeft = barX + barWidth + gap
+        val loopRight = w * 0.81f
+        val midY = h / 2f
 
-        // Clean full outer circle
-        drawCircle(
-            color = rightStroke.copy(alpha = 0.85f),
-            radius = r,
-            center = center,
-            style = Stroke(width = strokePx),
-        )
-        // Subtle inner threshold bar representing the pause boundary
-        drawRoundRect(
+        // Tall brushed gold vertical border line
+        drawRect(
             color = leftFill,
-            topLeft = Offset(center.x - strokePx * 0.45f, center.y - r * 0.56f),
-            size = Size(strokePx * 0.9f, r * 1.12f),
-            cornerRadius = CornerRadius(strokePx, strokePx),
+            topLeft = Offset(barX, topY),
+            size = Size(barWidth, barHeight),
+        )
+
+        // Clean symmetrical double-loop "B" silhouette
+        val path = androidx.compose.ui.graphics.Path().apply {
+            val upperEnd = loopsLeft + (loopRight - loopsLeft) * 0.56f
+
+            // Top loop
+            moveTo(loopsLeft, topY + strokeW / 2f)
+            lineTo(upperEnd, topY + strokeW / 2f)
+            cubicTo(
+                loopRight, topY + strokeW / 2f,
+                loopRight, midY,
+                upperEnd, midY,
+            )
+            lineTo(loopsLeft, midY)
+
+            // Bottom loop
+            moveTo(loopsLeft, midY)
+            lineTo(upperEnd + w * 0.02f, midY)
+            cubicTo(
+                loopRight + w * 0.02f, midY,
+                loopRight + w * 0.02f, topY + barHeight - strokeW / 2f,
+                upperEnd + w * 0.02f, topY + barHeight - strokeW / 2f,
+            )
+            lineTo(loopsLeft, topY + barHeight - strokeW / 2f)
+        }
+        drawPath(
+            path = path,
+            color = rightStroke,
+            style = Stroke(width = strokeW, cap = StrokeCap.Butt),
         )
     }
 }
@@ -107,7 +136,7 @@ fun ThresholdHeroMeter(
     val animatedSweep by animateFloatAsState(
         targetValue = fillTarget * 360f,
         animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessLow),
-        label = "threshold_ring_sweep",
+        label = "borderline_ring_sweep",
     )
 
     val ringColor by androidx.compose.animation.animateColorAsState(
@@ -117,7 +146,7 @@ fun ThresholdHeroMeter(
             else -> GatekeeperSageBubble
         },
         animationSpec = tween(durationMillis = 420),
-        label = "threshold_ring_color",
+        label = "borderline_ring_color",
     )
 
     val formattedTotal = when {

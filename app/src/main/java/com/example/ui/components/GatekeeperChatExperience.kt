@@ -441,7 +441,7 @@ private fun GatekeeperConversationSurface(
                             modifier = Modifier.widthIn(max = 300.dp),
                         ) {
                             Text(
-                                text = "You\u2019ve hit your $appName Threshold. What do you need it for?",
+                                text = "You\u2019ve hit your $appName Borderline. What do you need it for?",
                                 style = MaterialTheme.typography.bodyLarge.copy(
                                     fontSize = 15.5.sp,
                                     lineHeight = 21.sp,

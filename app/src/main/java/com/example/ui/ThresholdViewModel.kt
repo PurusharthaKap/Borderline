@@ -4,8 +4,10 @@ import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AppLimitGroupEntity
 import com.example.data.ChatTurn
 import com.example.data.CheckInRecordEntity
+import com.example.data.DaysMask
 import com.example.data.EmergencyDuration
 import com.example.data.EmergencyPassLogEntity
 import com.example.data.FocusSessionEntity
@@ -17,6 +19,7 @@ import com.example.data.GatekeeperPreferences
 import com.example.data.GuardedAppEntity
 import com.example.data.InstalledAppInfo
 import com.example.data.PreferencesRepository
+import com.example.data.ScheduleEntity
 import com.example.data.ThresholdDatabase
 import com.example.data.ThresholdLocalRepository
 import com.example.data.UsageStatsHelper
@@ -85,6 +88,20 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
             initialValue = emptyList()
         )
 
+    val limitGroups: StateFlow<List<AppLimitGroupEntity>> = localRepo.limitGroups
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    val schedules: StateFlow<List<ScheduleEntity>> = localRepo.schedules
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
     val recentCheckIns: StateFlow<List<CheckInRecordEntity>> = localRepo.recentCheckIns
         .stateIn(
             scope = viewModelScope,
@@ -114,6 +131,21 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _hasOverlayPermission = MutableStateFlow(UsageStatsHelper.hasOverlayPermission(application))
     val hasOverlayPermission: StateFlow<Boolean> = _hasOverlayPermission.asStateFlow()
+
+    private val _hasIgnoringBatteryOptimizations =
+        MutableStateFlow(UsageStatsHelper.isIgnoringBatteryOptimizations(application))
+    val hasIgnoringBatteryOptimizations: StateFlow<Boolean> = _hasIgnoringBatteryOptimizations.asStateFlow()
+
+    private val _hasNotificationPermission =
+        MutableStateFlow(UsageStatsHelper.hasNotificationPermission(application))
+    val hasNotificationPermission: StateFlow<Boolean> = _hasNotificationPermission.asStateFlow()
+
+    val onboardingCompleted: StateFlow<Boolean?> = prefsRepo.onboardingCompletedFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = null,
+        )
 
     private val _deviceUsageMinutes = MutableStateFlow<Map<String, Int>>(emptyMap())
     val deviceUsageMinutes: StateFlow<Map<String, Int>> = _deviceUsageMinutes.asStateFlow()
@@ -155,8 +187,12 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
         val ctx = getApplication<Application>()
         val usageGranted = UsageStatsHelper.hasUsageAccess(ctx)
         val overlayGranted = UsageStatsHelper.hasOverlayPermission(ctx)
+        val batteryUnrestricted = UsageStatsHelper.isIgnoringBatteryOptimizations(ctx)
+        val notifGranted = UsageStatsHelper.hasNotificationPermission(ctx)
         _hasUsageAccess.value = usageGranted
         _hasOverlayPermission.value = overlayGranted
+        _hasIgnoringBatteryOptimizations.value = batteryUnrestricted
+        _hasNotificationPermission.value = notifGranted
 
         if (usageGranted) {
             viewModelScope.launch(Dispatchers.IO) {
@@ -169,7 +205,11 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
         if (usageGranted && overlayGranted) {
             viewModelScope.launch {
                 val enabled = prefsRepo.preferencesFlow.first().protectionEnabled
-                if (enabled) {
+                val userPaused = prefsRepo.isProtectionUserPausedFlow.first()
+                if (!enabled && !userPaused) {
+                    prefsRepo.setProtectionEnabled(true)
+                    runCatching { GatekeeperMonitorService.start(ctx) }
+                } else if (enabled) {
                     runCatching { GatekeeperMonitorService.start(ctx) }
                 }
             }
@@ -194,6 +234,19 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun consumeStatusMessage() {
         _statusMessage.value = null
+    }
+
+    fun completeOnboarding() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            prefsRepo.setOnboardingCompleted(true)
+            val usageReady = UsageStatsHelper.hasUsageAccess(ctx)
+            val overlayReady = UsageStatsHelper.hasOverlayPermission(ctx)
+            if (usageReady && overlayReady) {
+                prefsRepo.setProtectionEnabled(true)
+                runCatching { GatekeeperMonitorService.start(ctx) }
+            }
+        }
     }
 
     // --- Real-Time Overlay Guard Service ---
@@ -262,6 +315,81 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
     fun removeApp(packageName: String) {
         viewModelScope.launch {
             localRepo.removeApp(packageName)
+        }
+    }
+
+    // --- Grouped Limits & Schedules ---
+    fun saveLimitGroup(
+        id: Long = 0L,
+        label: String,
+        selectedApps: List<InstalledAppInfo>,
+        limitMinutes: Int,
+        isShared: Boolean,
+        daysMask: Int,
+        isEnabled: Boolean = true,
+    ) {
+        viewModelScope.launch {
+            localRepo.saveLimitGroup(
+                id = id,
+                label = label,
+                selectedApps = selectedApps,
+                limitMinutes = limitMinutes,
+                isShared = isShared,
+                daysMask = daysMask.takeIf { it != 0 } ?: DaysMask.EVERY_DAY,
+                isEnabled = isEnabled,
+            )
+            _statusMessage.value = if (id == 0L) "Limit saved." else "Limit updated."
+        }
+    }
+
+    fun toggleLimitGroupEnabled(id: Long, enabled: Boolean) {
+        viewModelScope.launch {
+            localRepo.setLimitGroupEnabled(id, enabled)
+        }
+    }
+
+    fun deleteLimitGroup(id: Long) {
+        viewModelScope.launch {
+            localRepo.deleteLimitGroup(id)
+            _statusMessage.value = "Limit removed."
+        }
+    }
+
+    fun saveSchedule(
+        id: Long = 0L,
+        name: String,
+        startMinutes: Int,
+        endMinutes: Int,
+        daysMask: Int,
+        selectedApps: List<InstalledAppInfo>,
+        isEnabled: Boolean = true,
+        templateKey: String = "",
+    ) {
+        viewModelScope.launch {
+            localRepo.saveSchedule(
+                id = id,
+                name = name,
+                startMinutes = startMinutes,
+                endMinutes = endMinutes,
+                daysMask = daysMask.takeIf { it != 0 } ?: DaysMask.EVERY_DAY,
+                selectedApps = selectedApps,
+                isEnabled = isEnabled,
+                templateKey = templateKey,
+            )
+            _statusMessage.value = if (id == 0L) "Schedule saved." else "Schedule updated."
+        }
+    }
+
+    fun toggleScheduleEnabled(id: Long, enabled: Boolean) {
+        viewModelScope.launch {
+            localRepo.setScheduleEnabled(id, enabled)
+        }
+    }
+
+    fun deleteSchedule(id: Long) {
+        viewModelScope.launch {
+            localRepo.deleteSchedule(id)
+            _statusMessage.value = "Schedule removed."
         }
     }
 
@@ -377,7 +505,7 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
                     personality = currentPrefs.personality,
                     strictness = currentPrefs.strictness,
                     usedMinutesToday = if (shareLimit) usedMins else null,
-                    dailyLimitMinutes = null,
+                    dailyLimitMinutes = app.dailyLimitMinutes.takeIf { it > 0 },
                     isFocusBlockActive = currentPrefs.isFocusBlockActive(System.currentTimeMillis()),
                 )
 

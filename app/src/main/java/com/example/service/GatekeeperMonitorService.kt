@@ -1,5 +1,6 @@
 package com.example.service
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,14 +11,19 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.example.GatekeeperOverlayActivity
 import com.example.MainActivity
 import com.example.R
+import com.example.data.DaysMask
 import com.example.data.PreferencesRepository
 import com.example.data.ThresholdDatabase
 import com.example.data.ThresholdLocalRepository
 import com.example.data.UsageStatsHelper
+import com.example.data.formatMinutesCompact
+import com.example.data.isScheduleActiveNow
 import com.example.data.todayDateKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +55,7 @@ class GatekeeperMonitorService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            cancelWatchdog(applicationContext)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -65,8 +72,16 @@ class GatekeeperMonitorService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
 
+        scheduleWatchdog(applicationContext, WATCHDOG_INTERVAL_MS)
         ensureMonitoringLoop()
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // When user swipes Borderline away from Recents, immediately schedule a 1s restart
+        // so the Gatekeeper stays alive 24/7 while protection is enabled.
+        scheduleWatchdog(applicationContext, TASK_REMOVED_RESTART_DELAY_MS)
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun ensureMonitoringLoop() {
@@ -94,10 +109,10 @@ class GatekeeperMonitorService : Service() {
                         val fgPkg = trackedForegroundPkg
                         val now = System.currentTimeMillis()
 
-                        // Any switch to a different app (including Home launcher or Recents)
-                        // immediately resets the short dismiss transition and launch debounce so
+                        // Any switch to a different app OR leaving a guarded app (Home / Recents)
+                        // immediately resets the dismiss transition and launch debounce so
                         // reopening a guarded app ALWAYS prompts Gatekeeper right away.
-                        if (fgPkg != null && fgPkg != packageName && fgPkg != prevPkg) {
+                        if (fgPkg != packageName && fgPkg != prevPkg) {
                             if (fgPkg != dismissTransitionPackage) {
                                 dismissTransitionPackage = null
                                 dismissTransitionUntilMs = 0L
@@ -138,29 +153,92 @@ class GatekeeperMonitorService : Service() {
                             } else if (!overlayOpenForPkg && !dismissTransitionActive && !launchInFlight) {
                                 val guardedApp = localRepo.getGuardedAppsSnapshot()
                                     .firstOrNull { it.packageName == fgPkg && it.isGuarded }
-                                if (guardedApp != null) {
+                                val activeSchedule = localRepo.getEnabledSchedulesSnapshot()
+                                    .firstOrNull { schedule ->
+                                        val applies = schedule.packages().isEmpty() && guardedApp != null ||
+                                            fgPkg in schedule.packages()
+                                        applies && isScheduleActiveNow(
+                                            enabled = schedule.isEnabled,
+                                            startMinutes = schedule.startMinutes,
+                                            endMinutes = schedule.endMinutes,
+                                            daysMask = schedule.daysMask,
+                                            nowMs = now,
+                                        )
+                                    }
+                                val matchingGroups = localRepo.getEnabledLimitGroupsSnapshot()
+                                    .filter { fgPkg in it.packages() }
+
+                                if (guardedApp != null || activeSchedule != null || matchingGroups.isNotEmpty()) {
                                     val isFocusBlock = prefs.isFocusBlockActive(now)
                                     val justExpiredPass = livePassExpiredForPkg || persistedPassExpiredForPkg
-                                    val deviceMinutes = UsageStatsHelper
-                                        .queryTodayUsageMinutes(applicationContext)[fgPkg] ?: 0
-                                    val passMinutes = if (guardedApp.passDateKey == todayDateKey(now)) {
+                                    val todayUsageMap = UsageStatsHelper.queryTodayUsageMinutes(applicationContext)
+                                    val deviceMinutes = todayUsageMap[fgPkg] ?: 0
+                                    val passMinutes = if (guardedApp != null && guardedApp.passDateKey == todayDateKey(now)) {
                                         guardedApp.passMinutesToday
                                     } else {
                                         0
                                     }
-                                    val usedMinutes = maxOf(deviceMinutes, passMinutes)
-                                    val limitMinutes = guardedApp.dailyLimitMinutes
-                                    val limitReached = limitMinutes <= 0 || deviceMinutes >= limitMinutes
+                                    var usedMinutes = maxOf(deviceMinutes, passMinutes)
+                                    var effectiveLimitMinutes = guardedApp?.dailyLimitMinutes ?: 0
+                                    var groupOrLimitReason: String? = null
+                                    var shouldTrigger = isFocusBlock || justExpiredPass
 
-                                    if (isFocusBlock || limitReached || justExpiredPass) {
+                                    if (activeSchedule != null) {
+                                        shouldTrigger = true
+                                        groupOrLimitReason = "Schedule active · ${activeSchedule.name}"
+                                    }
+
+                                    if (matchingGroups.isNotEmpty()) {
+                                        for (group in matchingGroups) {
+                                            if (!DaysMask.includesToday(group.daysMask, now)) continue
+                                            val pkgs = group.packages()
+                                            val groupUsed = if (group.isShared && pkgs.size > 1) {
+                                                pkgs.sumOf { todayUsageMap[it] ?: 0 }
+                                            } else {
+                                                deviceMinutes
+                                            }
+                                            if (group.limitMinutes <= 0) {
+                                                shouldTrigger = true
+                                                effectiveLimitMinutes = 0
+                                                if (groupOrLimitReason == null) {
+                                                    groupOrLimitReason = "Permission required"
+                                                }
+                                            } else if (groupUsed >= group.limitMinutes) {
+                                                shouldTrigger = true
+                                                usedMinutes = maxOf(usedMinutes, groupUsed)
+                                                effectiveLimitMinutes = group.limitMinutes
+                                                if (groupOrLimitReason == null) {
+                                                    val tag = if (group.isShared && pkgs.size > 1) "Shared limit" else "Daily limit"
+                                                    groupOrLimitReason = "$tag reached (${formatMinutesCompact(group.limitMinutes)})"
+                                                }
+                                            }
+                                        }
+                                    } else if (guardedApp != null) {
+                                        val limitMinutes = guardedApp.dailyLimitMinutes
+                                        val limitReached = limitMinutes <= 0 || deviceMinutes >= limitMinutes
+                                        if (limitReached) {
+                                            shouldTrigger = true
+                                            effectiveLimitMinutes = limitMinutes
+                                            if (groupOrLimitReason == null) {
+                                                groupOrLimitReason = if (limitMinutes > 0) {
+                                                    "Daily limit reached (${formatMinutesCompact(limitMinutes)})"
+                                                } else {
+                                                    "Permission required"
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (shouldTrigger) {
                                         lastLaunchAttemptPkg = fgPkg
                                         lastLaunchAttemptMs = now
                                         val reasonLabel = when {
                                             isFocusBlock -> "Focus session active"
                                             justExpiredPass -> "Pass expired"
-                                            limitMinutes > 0 -> "Daily limit reached (${limitMinutes}m)"
+                                            groupOrLimitReason != null -> groupOrLimitReason
                                             else -> "Permission required"
                                         }
+                                        val appDisplayName = guardedApp?.displayName ?: fgPkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
                                         val overlayIntent = Intent(
                                             applicationContext,
                                             GatekeeperOverlayActivity::class.java,
@@ -169,21 +247,27 @@ class GatekeeperMonitorService : Service() {
                                                 Intent.FLAG_ACTIVITY_NEW_TASK or
                                                     Intent.FLAG_ACTIVITY_CLEAR_TASK
                                             )
-                                            putExtra(GatekeeperOverlayActivity.EXTRA_PACKAGE_NAME, guardedApp.packageName)
-                                            putExtra(GatekeeperOverlayActivity.EXTRA_APP_NAME, guardedApp.displayName)
+                                            putExtra(GatekeeperOverlayActivity.EXTRA_PACKAGE_NAME, fgPkg)
+                                            putExtra(GatekeeperOverlayActivity.EXTRA_APP_NAME, appDisplayName)
                                             putExtra(GatekeeperOverlayActivity.EXTRA_IS_FOCUS_BLOCK, isFocusBlock)
                                             putExtra(GatekeeperOverlayActivity.EXTRA_REASON_LABEL, reasonLabel)
                                             putExtra(GatekeeperOverlayActivity.EXTRA_USED_MINUTES, usedMinutes)
-                                            putExtra(GatekeeperOverlayActivity.EXTRA_LIMIT_MINUTES, limitMinutes)
+                                            putExtra(GatekeeperOverlayActivity.EXTRA_LIMIT_MINUTES, effectiveLimitMinutes)
                                         }
-                                        startActivity(overlayIntent)
+                                        try {
+                                            startActivity(overlayIntent)
+                                        } catch (e: Exception) {
+                                            Log.e(TAG, "Failed to launch Gatekeeper overlay for $fgPkg", e)
+                                            lastLaunchAttemptPkg = null
+                                            lastLaunchAttemptMs = 0L
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                } catch (_: Exception) {
-                    // Keep monitoring resilient without crashing the foreground service
+                } catch (e: Exception) {
+                    Log.w(TAG, "Monitor loop tick error", e)
                 }
                 delay(nextDelayMs)
             }
@@ -197,7 +281,7 @@ class GatekeeperMonitorService : Service() {
                 "Gatekeeper Protection",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "Active while Threshold guards selected apps."
+                description = "Active while Borderline guards selected apps."
                 setShowBadge(false)
             }
             val nm = getSystemService(NotificationManager::class.java)
@@ -217,9 +301,12 @@ class GatekeeperMonitorService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Threshold is guarding")
+            .setContentTitle("Borderline is guarding 24/7")
             .setContentText("Checking selected apps before they open.")
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOngoing(true)
+            .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(contentPi)
             .build()
@@ -235,12 +322,16 @@ class GatekeeperMonitorService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
-        private const val CHANNEL_ID = "threshold_guard"
+        private const val TAG = "GatekeeperMonitor"
+        private const val CHANNEL_ID = "borderline_guard"
         private const val NOTIFICATION_ID = 4091
-        private const val ACTIVE_POLL_INTERVAL_MS = 600L
+        private const val WATCHDOG_REQUEST_CODE = 4092
+        private const val ACTIVE_POLL_INTERVAL_MS = 450L
         private const val IDLE_POLL_INTERVAL_MS = 1_500L
-        private const val LAUNCH_IN_FLIGHT_DEBOUNCE_MS = 1_500L
-        private const val DISMISS_TRANSITION_MS = 2_000L
+        private const val LAUNCH_IN_FLIGHT_DEBOUNCE_MS = 1_200L
+        private const val DISMISS_TRANSITION_MS = 1_500L
+        private const val TASK_REMOVED_RESTART_DELAY_MS = 1_000L
+        private const val WATCHDOG_INTERVAL_MS = 5 * 60_000L
         const val ACTION_STOP = "com.example.action.STOP_GUARD"
 
         @Volatile
@@ -306,20 +397,65 @@ class GatekeeperMonitorService : Service() {
             dismissTransitionUntilMs = System.currentTimeMillis() + durationMs.coerceAtMost(DISMISS_TRANSITION_MS)
         }
 
+        fun scheduleWatchdog(context: Context, delayMs: Long) {
+            runCatching {
+                val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+                val restartIntent = Intent(context, BootAndRestartReceiver::class.java).apply {
+                    action = BootAndRestartReceiver.ACTION_RESTART_GUARD
+                }
+                val pi = PendingIntent.getBroadcast(
+                    context,
+                    WATCHDOG_REQUEST_CODE,
+                    restartIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                val triggerAt = SystemClock.elapsedRealtime() + delayMs
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAt,
+                    pi,
+                )
+            }
+        }
+
+        fun cancelWatchdog(context: Context) {
+            runCatching {
+                val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+                val restartIntent = Intent(context, BootAndRestartReceiver::class.java).apply {
+                    action = BootAndRestartReceiver.ACTION_RESTART_GUARD
+                }
+                val pi = PendingIntent.getBroadcast(
+                    context,
+                    WATCHDOG_REQUEST_CODE,
+                    restartIntent,
+                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+                )
+                if (pi != null) {
+                    alarmManager.cancel(pi)
+                    pi.cancel()
+                }
+            }
+        }
+
         fun start(context: Context) {
             val intent = Intent(context, GatekeeperMonitorService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }.onFailure { e ->
+                Log.w(TAG, "Unable to start GatekeeperMonitorService directly", e)
             }
         }
 
         fun stop(context: Context) {
+            cancelWatchdog(context)
             val intent = Intent(context, GatekeeperMonitorService::class.java).apply {
                 action = ACTION_STOP
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
     }
 }

@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -65,6 +66,7 @@ import com.example.ui.screens.CheckInScreen
 import com.example.ui.screens.FocusScreen
 import com.example.ui.screens.GatekeeperScreen
 import com.example.ui.screens.LimitsScreen
+import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.TodayScreen
 import com.example.ui.theme.GatekeeperAiText
 import com.example.ui.theme.GatekeeperBgBottom
@@ -107,12 +109,17 @@ private fun ThresholdApp(viewModel: ThresholdViewModel) {
 
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val apps by viewModel.apps.collectAsStateWithLifecycle()
+    val limitGroups by viewModel.limitGroups.collectAsStateWithLifecycle()
+    val schedules by viewModel.schedules.collectAsStateWithLifecycle()
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
     val recentCheckIns by viewModel.recentCheckIns.collectAsStateWithLifecycle()
     val recentFocusSessions by viewModel.recentFocusSessions.collectAsStateWithLifecycle()
     val recentEmergencyLogs by viewModel.recentEmergencyLogs.collectAsStateWithLifecycle()
     val hasUsageAccess by viewModel.hasUsageAccess.collectAsStateWithLifecycle()
     val hasOverlayPermission by viewModel.hasOverlayPermission.collectAsStateWithLifecycle()
+    val hasIgnoringBatteryOptimizations by viewModel.hasIgnoringBatteryOptimizations.collectAsStateWithLifecycle()
+    val hasNotificationPermission by viewModel.hasNotificationPermission.collectAsStateWithLifecycle()
+    val onboardingCompleted by viewModel.onboardingCompleted.collectAsStateWithLifecycle()
     val deviceUsageMinutes by viewModel.deviceUsageMinutes.collectAsStateWithLifecycle()
     val nowMs by viewModel.nowMs.collectAsStateWithLifecycle()
     val chatState by viewModel.chatState.collectAsStateWithLifecycle()
@@ -141,6 +148,29 @@ private fun ThresholdApp(viewModel: ThresholdViewModel) {
             snackbarHostState.showSnackbar(msg)
             viewModel.consumeStatusMessage()
         }
+    }
+
+    // Hold on calm dark surface briefly while DataStore emits the saved first-launch flag
+    if (onboardingCompleted == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(GatekeeperBgBottom),
+        )
+        return
+    }
+
+    // Show Welcome -> Permissions flow strictly on the very first launch
+    if (onboardingCompleted == false) {
+        OnboardingScreen(
+            hasUsageAccess = hasUsageAccess,
+            hasOverlayPermission = hasOverlayPermission,
+            hasIgnoringBatteryOptimizations = hasIgnoringBatteryOptimizations,
+            hasNotificationPermission = hasNotificationPermission,
+            onRefreshPermissions = viewModel::refreshSystemState,
+            onComplete = viewModel::completeOnboarding,
+        )
+        return
     }
 
     val isFocusPage = pagerState.currentPage == 0
@@ -245,18 +275,16 @@ private fun ThresholdApp(viewModel: ThresholdViewModel) {
                                 1 -> LimitsScreen(
                                     preferences = preferences,
                                     apps = apps,
+                                    limitGroups = limitGroups,
+                                    schedules = schedules,
                                     installedApps = installedApps,
                                     deviceUsageMinutes = deviceUsageMinutes,
-                                    hasUsageAccess = hasUsageAccess,
-                                    hasOverlayPermission = hasOverlayPermission,
-                                    protectionEnabled = preferences.protectionEnabled,
                                     nowMs = nowMs,
-                                    onToggleProtection = viewModel::setProtectionEnabled,
-                                    onToggleGuarded = viewModel::toggleAppGuarded,
-                                    onUpdateDailyLimit = viewModel::updateAppDailyLimit,
-                                    onAddInstalledApp = viewModel::addInstalledApp,
-                                    onAddCustomApp = viewModel::addCustomApp,
-                                    onRemoveApp = viewModel::removeApp,
+                                    onSaveLimitGroup = viewModel::saveLimitGroup,
+                                    onDeleteLimitGroup = viewModel::deleteLimitGroup,
+                                    onSaveSchedule = viewModel::saveSchedule,
+                                    onToggleScheduleEnabled = viewModel::toggleScheduleEnabled,
+                                    onDeleteSchedule = viewModel::deleteSchedule,
                                     onOpenCheckIn = openCheckInFor,
                                     onRefreshInstalledApps = viewModel::loadInstalledApps,
                                 )

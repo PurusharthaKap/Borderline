@@ -167,7 +167,7 @@ fun ThresholdOrbAvatar(
     ) {
         AsyncImage(
             model = R.drawable.img_gatekeeper_orb_1798271027474,
-            contentDescription = "Threshold Gatekeeper emblem",
+            contentDescription = "Borderline Gatekeeper emblem",
             placeholder = previewPainter,
             error = previewPainter,
             contentScale = ContentScale.Crop,

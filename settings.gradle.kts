@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Threshold"
+rootProject.name = "Borderline"
 
 include(":app")

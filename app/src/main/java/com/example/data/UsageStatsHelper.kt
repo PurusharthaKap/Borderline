@@ -3,13 +3,16 @@ package com.example.data
 import android.app.AppOpsManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
+import androidx.core.app.NotificationManagerCompat
 import java.util.Calendar
 
 private val APP_ACCENT_PALETTE = listOf(
@@ -46,6 +49,14 @@ object UsageStatsHelper {
     fun hasOverlayPermission(context: Context): Boolean =
         Settings.canDrawOverlays(context)
 
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    fun hasNotificationPermission(context: Context): Boolean =
+        NotificationManagerCompat.from(context).areNotificationsEnabled()
+
     fun createUsageAccessSettingsIntent(): Intent =
         Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
 
@@ -54,6 +65,75 @@ object UsageStatsHelper {
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
             Uri.parse("package:${context.packageName}")
         )
+
+    fun createRequestIgnoreBatteryOptimizationsIntent(context: Context): Intent =
+        Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${context.packageName}")
+        )
+
+    fun createBatteryOptimizationSettingsIntent(): Intent =
+        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+
+    fun createAppDetailsSettingsIntent(context: Context): Intent =
+        Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}")
+        )
+
+    /**
+     * Opens OEM background/autostart/pop-up permission settings where supported
+     * (Xiaomi/HyperOS/Redmi/POCO, Oppo, Vivo, OnePlus, Huawei), falling back cleanly
+     * to the standard Android App Info page.
+     */
+    fun createOemBackgroundSettingsIntent(context: Context): Intent {
+        val pm = context.packageManager
+        val pkg = context.packageName
+        val candidates = listOf(
+            // Xiaomi / HyperOS / MIUI: Other permissions (includes "Display pop-up windows in background")
+            Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                setClassName(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.permissions.PermissionsEditorActivity",
+                )
+                putExtra("extra_pkgname", pkg)
+            },
+            // Xiaomi / HyperOS / MIUI: Autostart
+            Intent().apply {
+                component = ComponentName(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.autostart.AutoStartManagementActivity",
+                )
+            },
+            // Oppo / Realme / OnePlus ColorOS
+            Intent().apply {
+                component = ComponentName(
+                    "com.coloros.safecenter",
+                    "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+                )
+            },
+            // Vivo / iQOO
+            Intent().apply {
+                component = ComponentName(
+                    "com.vivo.permissionmanager",
+                    "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+                )
+            },
+            // Huawei / Honor
+            Intent().apply {
+                component = ComponentName(
+                    "com.huawei.systemmanager",
+                    "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+                )
+            },
+        )
+        for (candidate in candidates) {
+            if (pm.resolveActivity(candidate, 0) != null) {
+                return candidate
+            }
+        }
+        return createAppDetailsSettingsIntent(context)
+    }
 
     data class ForegroundPollResult(
         val activePackage: String?,
@@ -99,7 +179,7 @@ object UsageStatsHelper {
             val events = usm.queryEvents(startMs, endMs)
             val event = UsageEvents.Event()
             var latestPkg = previousPackage
-            var latestResumedTime = if (sinceMs > 0L) sinceMs else 0L
+            var latestStateTime = if (sinceMs > 0L) sinceMs else 0L
             var maxEventTime = sinceMs
             var sawTransition = false
 
@@ -108,15 +188,44 @@ object UsageStatsHelper {
                 if (event.timeStamp > maxEventTime) {
                     maxEventTime = event.timeStamp
                 }
+                val pkg = event.packageName
+                if (pkg.isNullOrBlank()) continue
                 val isForeground = event.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
                     @Suppress("DEPRECATION")
                     (event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND)
-                if (isForeground && event.timeStamp >= latestResumedTime && !event.packageName.isNullOrBlank()) {
-                    latestResumedTime = event.timeStamp
-                    latestPkg = event.packageName
+                val isBackground = event.eventType == UsageEvents.Event.ACTIVITY_PAUSED ||
+                    event.eventType == UsageEvents.Event.ACTIVITY_STOPPED ||
+                    @Suppress("DEPRECATION")
+                    (event.eventType == UsageEvents.Event.MOVE_TO_BACKGROUND)
+
+                if (isForeground && event.timeStamp >= latestStateTime) {
+                    latestStateTime = event.timeStamp
+                    latestPkg = pkg
+                    sawTransition = true
+                } else if (isBackground && pkg == latestPkg && event.timeStamp > latestStateTime) {
+                    // User navigated away (e.g. Home / Recents) even if the launcher didn't emit ACTIVITY_RESUMED.
+                    // Clearing latestPkg guarantees reopening the app always re-prompts Gatekeeper.
+                    latestStateTime = event.timeStamp
+                    latestPkg = null
                     sawTransition = true
                 }
             }
+
+            // Fallback when the service just woke up and no resume event fell inside the lookback window
+            if (latestPkg == null && previousPackage == null && sinceMs == 0L) {
+                val stats = usm.queryUsageStats(
+                    UsageStatsManager.INTERVAL_DAILY,
+                    endMs - 10 * 60_000L,
+                    endMs,
+                )
+                val recent = stats
+                    ?.filter { it.lastTimeUsed >= endMs - 30_000L && !it.packageName.isNullOrBlank() }
+                    ?.maxByOrNull { it.lastTimeUsed }
+                if (recent != null) {
+                    latestPkg = recent.packageName
+                }
+            }
+
             ForegroundPollResult(
                 activePackage = latestPkg,
                 lastEventTimeMs = maxEventTime,
@@ -193,19 +302,62 @@ object UsageStatsHelper {
         if (endMs <= startMs) return emptyMap()
 
         return try {
+            val totalsMs = mutableMapOf<String, Long>()
+
+            // Source 1: system daily aggregated buckets
             val stats = usageStatsManager.queryUsageStats(
                 UsageStatsManager.INTERVAL_DAILY,
                 startMs,
-                endMs
-            ) ?: return emptyMap()
-            val result = mutableMapOf<String, Long>()
-            for (entry in stats) {
-                if (entry.totalTimeInForeground > 0L) {
-                    result[entry.packageName] =
-                        (result[entry.packageName] ?: 0L) + entry.totalTimeInForeground
+                endMs,
+            )
+            if (stats != null) {
+                for (entry in stats) {
+                    if (entry.totalTimeInForeground > 0L) {
+                        totalsMs[entry.packageName] =
+                            (totalsMs[entry.packageName] ?: 0L) + entry.totalTimeInForeground
+                    }
                 }
             }
-            result.mapValues { (_, ms) -> (ms / 60_000L).toInt() }
+
+            // Source 2: accurate UsageEvents sum since local midnight (prevents stale daily bucket lag)
+            val events = usageStatsManager.queryEvents(startMs, endMs)
+            val event = UsageEvents.Event()
+            val activeStart = mutableMapOf<String, Long>()
+            val eventTotals = mutableMapOf<String, Long>()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                val pkg = event.packageName ?: continue
+                val isResume = event.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
+                    @Suppress("DEPRECATION")
+                    (event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND)
+                val isPause = event.eventType == UsageEvents.Event.ACTIVITY_PAUSED ||
+                    event.eventType == UsageEvents.Event.ACTIVITY_STOPPED ||
+                    @Suppress("DEPRECATION")
+                    (event.eventType == UsageEvents.Event.MOVE_TO_BACKGROUND)
+                if (isResume) {
+                    activeStart.putIfAbsent(pkg, event.timeStamp)
+                } else if (isPause) {
+                    val started = activeStart.remove(pkg)
+                    if (started != null && event.timeStamp > started) {
+                        eventTotals[pkg] = (eventTotals[pkg] ?: 0L) + (event.timeStamp - started)
+                    }
+                }
+            }
+            for ((pkg, started) in activeStart) {
+                if (endMs > started) {
+                    eventTotals[pkg] = (eventTotals[pkg] ?: 0L) + (endMs - started)
+                }
+            }
+
+            val merged = mutableMapOf<String, Int>()
+            val allKeys = totalsMs.keys + eventTotals.keys
+            for (pkg in allKeys) {
+                val bestMs = maxOf(totalsMs[pkg] ?: 0L, eventTotals[pkg] ?: 0L)
+                if (bestMs >= 60_000L) {
+                    merged[pkg] = (bestMs / 60_000L).toInt()
+                }
+            }
+            merged
         } catch (_: SecurityException) {
             emptyMap()
         }

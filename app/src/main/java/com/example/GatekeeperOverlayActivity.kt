@@ -206,6 +206,11 @@ private fun OverlayScreen(
                         null
                     }
 
+                    val effectiveLimitMins = when {
+                        limitMinutesExtra > 0 -> limitMinutesExtra
+                        appRecord != null && appRecord.dailyLimitMinutes > 0 -> appRecord.dailyLimitMinutes
+                        else -> null
+                    }
                     val aiResult = aiService.negotiateCheckIn(
                         appName = appName,
                         latestUserMessage = trimmed,
@@ -214,7 +219,7 @@ private fun OverlayScreen(
                         personality = prefs.personality,
                         strictness = prefs.strictness,
                         usedMinutesToday = usedMins,
-                        dailyLimitMinutes = null,
+                        dailyLimitMinutes = effectiveLimitMins,
                         isFocusBlockActive = isFocusBlock,
                     )
 
