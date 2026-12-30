@@ -11,6 +11,7 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
+import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
@@ -46,7 +47,10 @@ data class CheckInRecordEntity(
     val dateKey: String = todayDateKey(),
 )
 
-@Entity(tableName = "focus_sessions")
+@Entity(
+    tableName = "focus_sessions",
+    indices = [androidx.room.Index(value = ["sessionId"])],
+)
 data class FocusSessionEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val label: String,
@@ -56,6 +60,7 @@ data class FocusSessionEntity(
     val completed: Boolean,
     val timestampMs: Long = System.currentTimeMillis(),
     val dateKey: String = todayDateKey(),
+    val sessionId: String = "",
 )
 
 @Entity(tableName = "emergency_pass_logs")
@@ -98,14 +103,23 @@ interface GuardedAppDao {
     )
     suspend fun addPassMinutes(packageName: String, minutes: Int, dateKey: String)
 
+    @Query("UPDATE guarded_apps SET passMinutesToday = 0")
+    suspend fun resetAllPassMinutes()
+
     @Query("DELETE FROM guarded_apps WHERE packageName = :packageName")
     suspend fun delete(packageName: String)
 }
 
 @Dao
 interface CheckInDao {
-    @Query("SELECT * FROM check_in_records ORDER BY timestampMs DESC LIMIT 50")
+    @Query("SELECT * FROM check_in_records ORDER BY timestampMs DESC")
     fun observeRecent(): Flow<List<CheckInRecordEntity>>
+
+    @Query("SELECT * FROM check_in_records WHERE timestampMs >= :fromMs ORDER BY timestampMs DESC")
+    fun observeSince(fromMs: Long): Flow<List<CheckInRecordEntity>>
+
+    @Query("SELECT * FROM check_in_records ORDER BY timestampMs DESC")
+    suspend fun getAllSnapshot(): List<CheckInRecordEntity>
 
     @Insert
     suspend fun insert(record: CheckInRecordEntity)
@@ -116,8 +130,17 @@ interface CheckInDao {
 
 @Dao
 interface FocusSessionDao {
-    @Query("SELECT * FROM focus_sessions ORDER BY timestampMs DESC LIMIT 50")
+    @Query("SELECT * FROM focus_sessions ORDER BY timestampMs DESC")
     fun observeRecent(): Flow<List<FocusSessionEntity>>
+
+    @Query("SELECT * FROM focus_sessions WHERE timestampMs >= :fromMs ORDER BY timestampMs DESC")
+    fun observeSince(fromMs: Long): Flow<List<FocusSessionEntity>>
+
+    @Query("SELECT * FROM focus_sessions ORDER BY timestampMs DESC")
+    suspend fun getAllSnapshot(): List<FocusSessionEntity>
+
+    @Query("SELECT COUNT(*) FROM focus_sessions WHERE sessionId = :sessionId")
+    suspend fun countBySessionId(sessionId: String): Int
 
     @Insert
     suspend fun insert(session: FocusSessionEntity)
@@ -176,8 +199,14 @@ interface LimitGroupDao {
     @Query("SELECT * FROM app_limit_groups ORDER BY sortOrder ASC, createdAtMs ASC")
     fun observeAll(): Flow<List<AppLimitGroupEntity>>
 
+    @Query("SELECT * FROM app_limit_groups ORDER BY sortOrder ASC, createdAtMs ASC")
+    suspend fun getAllSnapshot(): List<AppLimitGroupEntity>
+
     @Query("SELECT * FROM app_limit_groups WHERE isEnabled = 1 ORDER BY sortOrder ASC, createdAtMs ASC")
     suspend fun getEnabledSnapshot(): List<AppLimitGroupEntity>
+
+    @Query("SELECT * FROM app_limit_groups WHERE id = :id LIMIT 1")
+    suspend fun findById(id: Long): AppLimitGroupEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(group: AppLimitGroupEntity): Long
@@ -196,6 +225,9 @@ interface ScheduleDao {
 
     @Query("SELECT * FROM schedules WHERE isEnabled = 1")
     suspend fun getEnabledSnapshot(): List<ScheduleEntity>
+
+    @Query("SELECT * FROM schedules WHERE id = :id LIMIT 1")
+    suspend fun findById(id: Long): ScheduleEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(schedule: ScheduleEntity): Long
@@ -216,7 +248,7 @@ interface ScheduleDao {
         AppLimitGroupEntity::class,
         ScheduleEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class ThresholdDatabase : RoomDatabase() {
@@ -274,6 +306,13 @@ abstract class ThresholdDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `focus_sessions` ADD COLUMN `sessionId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_focus_sessions_sessionId` ON `focus_sessions` (`sessionId`)")
+            }
+        }
+
         fun getInstance(context: Context): ThresholdDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -281,7 +320,7 @@ abstract class ThresholdDatabase : RoomDatabase() {
                     ThresholdDatabase::class.java,
                     "threshold_on_device.db"
                 )
-                    .addMigrations(MIGRATION_2_3)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { instance = it }
@@ -300,6 +339,9 @@ class ThresholdLocalRepository(private val db: ThresholdDatabase) {
 
     suspend fun getGuardedAppsSnapshot(): List<GuardedAppEntity> =
         db.guardedAppDao().getGuardedSnapshot()
+
+    suspend fun getAllLimitGroupsSnapshot(): List<AppLimitGroupEntity> =
+        db.limitGroupDao().getAllSnapshot()
 
     suspend fun getEnabledLimitGroupsSnapshot(): List<AppLimitGroupEntity> =
         db.limitGroupDao().getEnabledSnapshot()
@@ -350,6 +392,24 @@ class ThresholdLocalRepository(private val db: ThresholdDatabase) {
         db.guardedAppDao().delete(packageName)
     }
 
+    private suspend fun syncGuardedFlagsForPackages(packages: Set<String>) {
+        if (packages.isEmpty()) return
+        val enabledGroupPackages = db.limitGroupDao().getEnabledSnapshot()
+            .flatMap { it.packages() }
+            .toSet()
+        val enabledSchedules = db.scheduleDao().getEnabledSnapshot()
+        val hasEnabledAllAppsSchedule = enabledSchedules.any { it.packages().isEmpty() }
+        val enabledSchedulePackages = enabledSchedules
+            .flatMap { it.packages() }
+            .toSet()
+        for (pkg in packages) {
+            val shouldBeGuarded = pkg in enabledGroupPackages ||
+                pkg in enabledSchedulePackages ||
+                hasEnabledAllAppsSchedule
+            db.guardedAppDao().setGuarded(pkg, shouldBeGuarded)
+        }
+    }
+
     suspend fun saveLimitGroup(
         id: Long = 0L,
         label: String,
@@ -364,51 +424,72 @@ class ThresholdLocalRepository(private val db: ThresholdDatabase) {
         val effectiveShared = selectedApps.size > 1 && isShared
         val effectiveDays = if (daysMask == 0) DaysMask.EVERY_DAY else daysMask
 
-        // Ensure every app referenced by the limit is stored in guarded_apps
-        selectedApps.forEach { info ->
-            val existing = db.guardedAppDao().findByPackage(info.packageName)
-            if (existing == null) {
-                db.guardedAppDao().upsert(
-                    GuardedAppEntity(
-                        packageName = info.packageName,
-                        displayName = info.displayName,
-                        category = "App",
-                        monogram = info.monogram,
-                        accentHex = info.accentHex,
-                        dailyLimitMinutes = sanitizedMinutes,
-                        isGuarded = isEnabled,
-                        passMinutesToday = 0,
-                        passDateKey = todayDateKey(),
-                    )
-                )
-            } else if (!existing.isGuarded && isEnabled) {
-                db.guardedAppDao().setGuarded(info.packageName, true)
+        db.withTransaction {
+            val previousPackages = if (id != 0L) {
+                db.limitGroupDao().findById(id)?.packages().orEmpty().toSet()
+            } else {
+                emptySet()
             }
-            // Keep single-app daily limit synced for Check-In / Insights context
-            if (selectedApps.size == 1) {
-                db.guardedAppDao().setDailyLimit(info.packageName, sanitizedMinutes)
-            }
-        }
 
-        db.limitGroupDao().upsert(
-            AppLimitGroupEntity(
-                id = id,
-                label = label.trim(),
-                packageNamesCsv = encodePackageList(selectedApps.map { it.packageName }),
-                limitMinutes = sanitizedMinutes,
-                isShared = effectiveShared,
-                daysMask = effectiveDays,
-                isEnabled = isEnabled,
+            // Ensure every app referenced by the limit is stored in guarded_apps
+            selectedApps.forEach { info ->
+                val existing = db.guardedAppDao().findByPackage(info.packageName)
+                if (existing == null) {
+                    db.guardedAppDao().upsert(
+                        GuardedAppEntity(
+                            packageName = info.packageName,
+                            displayName = info.displayName,
+                            category = "App",
+                            monogram = info.monogram,
+                            accentHex = info.accentHex,
+                            dailyLimitMinutes = sanitizedMinutes,
+                            isGuarded = isEnabled,
+                            passMinutesToday = 0,
+                            passDateKey = todayDateKey(),
+                        )
+                    )
+                } else if (!existing.isGuarded && isEnabled) {
+                    db.guardedAppDao().setGuarded(info.packageName, true)
+                }
+                // Keep single-app daily limit synced for Check-In / Insights context
+                if (selectedApps.size == 1) {
+                    db.guardedAppDao().setDailyLimit(info.packageName, sanitizedMinutes)
+                }
+            }
+
+            db.limitGroupDao().upsert(
+                AppLimitGroupEntity(
+                    id = id,
+                    label = label.trim(),
+                    packageNamesCsv = encodePackageList(selectedApps.map { it.packageName }),
+                    limitMinutes = sanitizedMinutes,
+                    isShared = effectiveShared,
+                    daysMask = effectiveDays,
+                    isEnabled = isEnabled,
+                )
             )
-        )
+
+            val affectedPackages = previousPackages + selectedApps.map { it.packageName }.toSet()
+            syncGuardedFlagsForPackages(affectedPackages)
+        }
     }
 
     suspend fun setLimitGroupEnabled(id: Long, enabled: Boolean) {
-        db.limitGroupDao().setEnabled(id, enabled)
+        db.withTransaction {
+            val group = db.limitGroupDao().findById(id) ?: return@withTransaction
+            db.limitGroupDao().setEnabled(id, enabled)
+            syncGuardedFlagsForPackages(group.packages().toSet())
+        }
     }
 
     suspend fun deleteLimitGroup(id: Long) {
-        db.limitGroupDao().delete(id)
+        db.withTransaction {
+            val group = db.limitGroupDao().findById(id)
+            db.limitGroupDao().delete(id)
+            if (group != null) {
+                syncGuardedFlagsForPackages(group.packages().toSet())
+            }
+        }
     }
 
     suspend fun saveSchedule(
@@ -424,60 +505,103 @@ class ThresholdLocalRepository(private val db: ThresholdDatabase) {
         val cleanName = name.trim().ifBlank { "Schedule" }
         val effectiveDays = if (daysMask == 0) DaysMask.EVERY_DAY else daysMask
 
-        // Ensure explicitly picked schedule apps are registered in guarded_apps
-        selectedApps.forEach { info ->
-            if (db.guardedAppDao().findByPackage(info.packageName) == null) {
-                db.guardedAppDao().upsert(
-                    GuardedAppEntity(
-                        packageName = info.packageName,
-                        displayName = info.displayName,
-                        category = "App",
-                        monogram = info.monogram,
-                        accentHex = info.accentHex,
-                        dailyLimitMinutes = 0,
-                        isGuarded = true,
-                        passMinutesToday = 0,
-                        passDateKey = todayDateKey(),
-                    )
-                )
+        db.withTransaction {
+            val previousPackages = if (id != 0L) {
+                db.scheduleDao().findById(id)?.packages().orEmpty().toSet()
+            } else {
+                emptySet()
             }
-        }
 
-        db.scheduleDao().upsert(
-            ScheduleEntity(
-                id = id,
-                name = cleanName,
-                startMinutes = ((startMinutes % 1440) + 1440) % 1440,
-                endMinutes = ((endMinutes % 1440) + 1440) % 1440,
-                daysMask = effectiveDays,
-                packageNamesCsv = encodePackageList(selectedApps.map { it.packageName }),
-                isEnabled = isEnabled,
-                templateKey = templateKey,
+            // Ensure explicitly picked schedule apps are registered in guarded_apps
+            selectedApps.forEach { info ->
+                if (db.guardedAppDao().findByPackage(info.packageName) == null) {
+                    db.guardedAppDao().upsert(
+                        GuardedAppEntity(
+                            packageName = info.packageName,
+                            displayName = info.displayName,
+                            category = "App",
+                            monogram = info.monogram,
+                            accentHex = info.accentHex,
+                            dailyLimitMinutes = 0,
+                            isGuarded = isEnabled,
+                            passMinutesToday = 0,
+                            passDateKey = todayDateKey(),
+                        )
+                    )
+                }
+            }
+
+            db.scheduleDao().upsert(
+                ScheduleEntity(
+                    id = id,
+                    name = cleanName,
+                    startMinutes = ((startMinutes % 1440) + 1440) % 1440,
+                    endMinutes = ((endMinutes % 1440) + 1440) % 1440,
+                    daysMask = effectiveDays,
+                    packageNamesCsv = encodePackageList(selectedApps.map { it.packageName }),
+                    isEnabled = isEnabled,
+                    templateKey = templateKey,
+                )
             )
-        )
+
+            val affectedPackages = previousPackages + selectedApps.map { it.packageName }.toSet()
+            syncGuardedFlagsForPackages(affectedPackages)
+        }
     }
 
     suspend fun setScheduleEnabled(id: Long, enabled: Boolean) {
-        db.scheduleDao().setEnabled(id, enabled)
+        db.withTransaction {
+            val schedule = db.scheduleDao().findById(id) ?: return@withTransaction
+            db.scheduleDao().setEnabled(id, enabled)
+            syncGuardedFlagsForPackages(schedule.packages().toSet())
+        }
     }
 
     suspend fun deleteSchedule(id: Long) {
-        db.scheduleDao().delete(id)
+        db.withTransaction {
+            val schedule = db.scheduleDao().findById(id)
+            db.scheduleDao().delete(id)
+            if (schedule != null) {
+                syncGuardedFlagsForPackages(schedule.packages().toSet())
+            }
+        }
+    }
+
+    suspend fun recordCheckInOffer(record: CheckInRecordEntity) {
+        db.checkInDao().insert(record)
+    }
+
+    suspend fun claimPassMinutes(
+        packageName: String,
+        minutes: Int,
+        dateKey: String = todayDateKey(),
+    ) {
+        if (minutes <= 0) return
+        db.guardedAppDao().addPassMinutes(
+            packageName = packageName,
+            minutes = minutes,
+            dateKey = dateKey,
+        )
     }
 
     suspend fun recordCheckIn(record: CheckInRecordEntity) {
-        db.checkInDao().insert(record)
-        if (record.decision == GatekeeperDecision.PASS.name && record.passMinutes > 0) {
-            db.guardedAppDao().addPassMinutes(
-                packageName = record.packageName,
-                minutes = record.passMinutes,
-                dateKey = record.dateKey
-            )
+        // Offering a pass logs the decision only; passMinutesToday increments only on claim.
+        recordCheckInOffer(record)
+    }
+
+    suspend fun recordFocusSessionIdempotent(session: FocusSessionEntity): Boolean {
+        return db.withTransaction {
+            if (session.sessionId.isNotBlank() && db.focusSessionDao().countBySessionId(session.sessionId) > 0) {
+                false
+            } else {
+                db.focusSessionDao().insert(session)
+                true
+            }
         }
     }
 
     suspend fun recordFocusSession(session: FocusSessionEntity) {
-        db.focusSessionDao().insert(session)
+        recordFocusSessionIdempotent(session)
     }
 
     suspend fun recordEmergencyPass(duration: EmergencyDuration, startedAtMs: Long, expiresAtMs: Long) {
@@ -497,8 +621,11 @@ class ThresholdLocalRepository(private val db: ThresholdDatabase) {
     }
 
     suspend fun clearLocalHistory() {
-        db.checkInDao().clearAll()
-        db.focusSessionDao().clearAll()
-        db.emergencyPassDao().clearAll()
+        db.withTransaction {
+            db.checkInDao().clearAll()
+            db.focusSessionDao().clearAll()
+            db.emergencyPassDao().clearAll()
+            db.guardedAppDao().resetAllPassMinutes()
+        }
     }
 }

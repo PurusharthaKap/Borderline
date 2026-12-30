@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,7 +47,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.AppLimitGroupEntity
 import com.example.data.CheckInRecordEntity
+import com.example.data.DaysMask
 import com.example.data.FocusSessionEntity
 import com.example.data.GatekeeperDecision
 import com.example.data.GatekeeperPreferences
@@ -89,21 +92,35 @@ fun TodayScreen(
     onEndAppPass: () -> Unit,
     onNavigateApps: () -> Unit,
     modifier: Modifier = Modifier,
+    limitGroups: List<AppLimitGroupEntity> = emptyList(),
 ) {
-    val todayKey = remember { todayDateKey() }
+    val todayKey = remember(nowMs) { todayDateKey(nowMs) }
     val todayLabel = remember(todayKey) {
-        SimpleDateFormat("EEEE, MMMM d", Locale.US).format(Date())
+        SimpleDateFormat("EEEE, MMMM d", Locale.US).format(Date(nowMs))
     }
 
-    var selectedRange by remember { mutableStateOf(InsightsRange.WEEK) }
-    var periodOffset by remember { mutableIntStateOf(0) }
+    var selectedRange by rememberSaveable { mutableStateOf(InsightsRange.WEEK) }
+    var periodOffset by rememberSaveable { mutableIntStateOf(0) }
 
     val guardedApps = remember(apps) { apps.filter { it.isGuarded } }
     val guardedUsageToday = remember(guardedApps, deviceUsageMinutes) {
         guardedApps.sumOf { deviceUsageMinutes[it.packageName] ?: 0 }
     }
-    val totalDailyLimit = remember(guardedApps) {
-        guardedApps.filter { it.dailyLimitMinutes > 0 }.sumOf { it.dailyLimitMinutes }
+    val totalDailyLimit = remember(guardedApps, limitGroups, todayKey) {
+        val groupedPackages = limitGroups.flatMap { it.packages() }.toSet()
+        val activeGroupLimit = limitGroups
+            .filter { it.isEnabled && it.limitMinutes > 0 && DaysMask.includesToday(it.daysMask, nowMs) }
+            .sumOf { group ->
+                if (group.isShared) {
+                    group.limitMinutes
+                } else {
+                    group.limitMinutes * group.packages().size
+                }
+            }
+        val standaloneLimit = guardedApps
+            .filter { it.packageName !in groupedPackages && it.dailyLimitMinutes > 0 }
+            .sumOf { it.dailyLimitMinutes }
+        activeGroupLimit + standaloneLimit
     }
     val focusMinutesToday = remember(recentFocusSessions, todayKey) {
         recentFocusSessions.filter { it.dateKey == todayKey }.sumOf { it.completedMinutes }
@@ -315,6 +332,7 @@ fun TodayScreen(
                     onStepPeriod = { delta ->
                         periodOffset = (periodOffset + delta).coerceAtMost(0)
                     },
+                    nowMs = nowMs,
                 )
             }
 

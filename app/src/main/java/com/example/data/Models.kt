@@ -174,3 +174,308 @@ fun todayDateKey(nowMs: Long = System.currentTimeMillis()): String {
     val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
     return fmt.format(Date(nowMs))
 }
+
+enum class FocusPhase {
+    SETUP,
+    RUNNING,
+    PAUSED,
+    BREAK_RUNNING,
+    COMPLETED;
+
+    companion object {
+        fun fromName(value: String?): FocusPhase =
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: SETUP
+    }
+}
+
+const val MAX_FOCUS_SECONDS = 24L * 3600L
+const val DEFAULT_POMODORO_WORK_SECONDS = 25L * 60L
+const val DEFAULT_POMODORO_SHORT_BREAK_SECONDS = 5L * 60L
+const val DEFAULT_POMODORO_LONG_BREAK_SECONDS = 15L * 60L
+const val DEFAULT_POMODORO_ROUNDS_BEFORE_LONG_BREAK = 4
+
+fun computeRemainingSecondsFromDeadline(
+    endsAtMs: Long,
+    nowMs: Long,
+    maxSeconds: Long? = null,
+): Long {
+    if (endsAtMs <= nowMs) return 0L
+    val raw = ((endsAtMs - nowMs) + 999L) / 1000L
+    return if (maxSeconds != null && maxSeconds > 0L) raw.coerceAtMost(maxSeconds) else raw
+}
+
+fun formatSecondsCompact(seconds: Long): String {
+    val safe = seconds.coerceAtLeast(0L)
+    if (safe == 0L) return "0s"
+    val h = safe / 3600L
+    val m = (safe % 3600L) / 60L
+    val s = safe % 60L
+    return when {
+        h > 0 && m > 0 -> "${h}h ${m}m"
+        h > 0 -> "${h}h"
+        m > 0 -> "${m}m"
+        else -> "${s}s"
+    }
+}
+
+data class TimerStateSnapshot(
+    val phase: FocusPhase = FocusPhase.SETUP,
+    val startedAtMs: Long = 0L,
+    val endsAtMs: Long = 0L,
+    val totalSeconds: Long = DEFAULT_POMODORO_WORK_SECONDS,
+    val selectedDurationSeconds: Long = DEFAULT_POMODORO_WORK_SECONDS,
+    val pausedRemainingSeconds: Long = 0L,
+    val pausedFromBreak: Boolean = false,
+    val label: String = "",
+    val isPomodoro: Boolean = true,
+    val pomodoroWorkSeconds: Long = DEFAULT_POMODORO_WORK_SECONDS,
+    val pomodoroShortBreakSeconds: Long = DEFAULT_POMODORO_SHORT_BREAK_SECONDS,
+    val pomodoroLongBreakSeconds: Long = DEFAULT_POMODORO_LONG_BREAK_SECONDS,
+    val pomodoroRoundsBeforeLongBreak: Int = DEFAULT_POMODORO_ROUNDS_BEFORE_LONG_BREAK,
+    val pomodoroRound: Int = 1,
+    val isLongBreak: Boolean = false,
+    val autoAdvancePomodoro: Boolean = true,
+    val activeSessionId: String = "",
+    val completedFocusMinutes: Int = 0,
+    val completedBreak: Boolean = false,
+    val pendingLongBreak: Boolean = false,
+    val pendingNextRound: Boolean = false,
+) {
+    /**
+     * Gatekeeper Focus blocking is strictly active ONLY during a live, unexpired work phase.
+     * Never true while PAUSED, BREAK_RUNNING, SETUP, COMPLETED, or after endsAtMs.
+     */
+    fun isFocusBlockActive(nowMs: Long): Boolean =
+        phase == FocusPhase.RUNNING && endsAtMs > nowMs
+
+    fun remainingSeconds(nowMs: Long): Long = when (phase) {
+        FocusPhase.RUNNING, FocusPhase.BREAK_RUNNING -> computeRemainingSecondsFromDeadline(
+            endsAtMs = endsAtMs,
+            nowMs = nowMs,
+            maxSeconds = totalSeconds.takeIf { it > 0L },
+        )
+        FocusPhase.PAUSED -> pausedRemainingSeconds.coerceAtLeast(0L)
+        FocusPhase.SETUP -> selectedDurationSeconds.coerceAtLeast(0L)
+        FocusPhase.COMPLETED -> 0L
+    }
+
+    fun isBreakLongForCurrentRound(): Boolean {
+        val cycle = pomodoroRoundsBeforeLongBreak.coerceAtLeast(1)
+        return pomodoroRound.coerceAtLeast(1) % cycle == 0
+    }
+
+    fun nextBreakDurationSeconds(forceLong: Boolean? = null): Long {
+        val longBreak = forceLong ?: isBreakLongForCurrentRound()
+        return (if (longBreak) pomodoroLongBreakSeconds else pomodoroShortBreakSeconds).coerceAtLeast(60L)
+    }
+
+    fun phaseDisplayTitle(): String {
+        val totalRounds = pomodoroRoundsBeforeLongBreak.coerceAtLeast(1)
+        val round = pomodoroRound.coerceAtLeast(1)
+        return when (phase) {
+            FocusPhase.RUNNING -> if (isPomodoro) "Focus · $round/$totalRounds" else label.ifBlank { "Focus" }
+            FocusPhase.BREAK_RUNNING -> if (isLongBreak) "Long break" else "Short break"
+            FocusPhase.PAUSED -> if (pausedFromBreak) "Break paused" else "Focus paused"
+            FocusPhase.COMPLETED -> when {
+                completedBreak -> "Break complete"
+                isPomodoro -> "Focus complete · $round/$totalRounds"
+                else -> "Focus complete"
+            }
+            FocusPhase.SETUP -> if (isPomodoro) "Pomodoro" else "Focus"
+        }
+    }
+}
+
+data class TimerCompletionOutcome(
+    val nextState: TimerStateSnapshot,
+    val shouldRecordFocusSession: Boolean,
+    val sessionIdToRecord: String,
+    val sessionLabel: String,
+    val sessionMinutes: Int,
+    val sessionIsPomodoro: Boolean,
+    val sessionTimestampMs: Long,
+    val notificationTitle: String,
+    val notificationBody: String,
+    val nextAction: String?,
+    val nextActionLabel: String?,
+)
+
+/**
+ * Pure Pomodoro / Focus completion transition. Returns null if the timer is not currently expired.
+ */
+fun computeCompletedTransition(
+    snapshot: TimerStateSnapshot,
+    nowMs: Long,
+    nextSessionIdGenerator: () -> String = { java.util.UUID.randomUUID().toString() },
+): TimerCompletionOutcome? {
+    if (snapshot.phase != FocusPhase.RUNNING && snapshot.phase != FocusPhase.BREAK_RUNNING) return null
+    if (snapshot.endsAtMs <= 0L || nowMs < snapshot.endsAtMs) return null
+
+    val completedAtMs = snapshot.endsAtMs
+    val totalRounds = snapshot.pomodoroRoundsBeforeLongBreak.coerceAtLeast(1)
+    val round = snapshot.pomodoroRound.coerceAtLeast(1)
+
+    return if (snapshot.phase == FocusPhase.RUNNING) {
+        val completedMins = ((snapshot.totalSeconds + 59L) / 60L).toInt().coerceAtLeast(1)
+        val dedupeId = snapshot.activeSessionId.ifBlank {
+            "focus_${snapshot.startedAtMs}_${snapshot.endsAtMs}_${snapshot.totalSeconds}"
+        }
+        val sessionLabel = snapshot.label.ifBlank { "Focus" }
+
+        if (snapshot.isPomodoro) {
+            val longBreak = snapshot.isBreakLongForCurrentRound()
+            val breakSeconds = (if (longBreak) snapshot.pomodoroLongBreakSeconds else snapshot.pomodoroShortBreakSeconds)
+                .coerceAtLeast(60L)
+            val breakLabel = if (longBreak) "Long break" else "Short break"
+
+            if (snapshot.autoAdvancePomodoro) {
+                val next = snapshot.copy(
+                    phase = FocusPhase.BREAK_RUNNING,
+                    startedAtMs = nowMs,
+                    endsAtMs = nowMs + breakSeconds * 1000L,
+                    totalSeconds = breakSeconds,
+                    pausedRemainingSeconds = 0L,
+                    pausedFromBreak = false,
+                    isLongBreak = longBreak,
+                    activeSessionId = nextSessionIdGenerator(),
+                    completedFocusMinutes = completedMins,
+                    completedBreak = false,
+                    pendingLongBreak = false,
+                    pendingNextRound = false,
+                )
+                TimerCompletionOutcome(
+                    nextState = next,
+                    shouldRecordFocusSession = true,
+                    sessionIdToRecord = dedupeId,
+                    sessionLabel = sessionLabel,
+                    sessionMinutes = completedMins,
+                    sessionIsPomodoro = true,
+                    sessionTimestampMs = completedAtMs,
+                    notificationTitle = "Round $round/$totalRounds complete",
+                    notificationBody = "$breakLabel started (${formatSecondsCompact(breakSeconds)}).",
+                    nextAction = "SKIP_BREAK",
+                    nextActionLabel = "Skip break",
+                )
+            } else {
+                val next = snapshot.copy(
+                    phase = FocusPhase.COMPLETED,
+                    startedAtMs = 0L,
+                    endsAtMs = 0L,
+                    pausedRemainingSeconds = 0L,
+                    pausedFromBreak = false,
+                    isLongBreak = longBreak,
+                    activeSessionId = "",
+                    completedFocusMinutes = completedMins,
+                    completedBreak = false,
+                    pendingLongBreak = longBreak,
+                    pendingNextRound = false,
+                )
+                TimerCompletionOutcome(
+                    nextState = next,
+                    shouldRecordFocusSession = true,
+                    sessionIdToRecord = dedupeId,
+                    sessionLabel = sessionLabel,
+                    sessionMinutes = completedMins,
+                    sessionIsPomodoro = true,
+                    sessionTimestampMs = completedAtMs,
+                    notificationTitle = "Round $round/$totalRounds complete",
+                    notificationBody = "Great work. Ready for a ${formatSecondsCompact(breakSeconds)} ${breakLabel.lowercase(Locale.US)}?",
+                    nextAction = "START_BREAK",
+                    nextActionLabel = "Start ${breakLabel.lowercase(Locale.US)}",
+                )
+            }
+        } else {
+            val next = snapshot.copy(
+                phase = FocusPhase.COMPLETED,
+                startedAtMs = 0L,
+                endsAtMs = 0L,
+                pausedRemainingSeconds = 0L,
+                pausedFromBreak = false,
+                isLongBreak = false,
+                activeSessionId = "",
+                completedFocusMinutes = completedMins,
+                completedBreak = false,
+                pendingLongBreak = false,
+                pendingNextRound = false,
+            )
+            TimerCompletionOutcome(
+                nextState = next,
+                shouldRecordFocusSession = true,
+                sessionIdToRecord = dedupeId,
+                sessionLabel = sessionLabel,
+                sessionMinutes = completedMins,
+                sessionIsPomodoro = false,
+                sessionTimestampMs = completedAtMs,
+                notificationTitle = "Focus session complete",
+                notificationBody = "$sessionLabel finished (${formatMinutesCompact(completedMins)}).",
+                nextAction = null,
+                nextActionLabel = null,
+            )
+        }
+    } else {
+        // BREAK_RUNNING completed
+        val nextRound = if (snapshot.isLongBreak) 1 else round + 1
+        val workSeconds = snapshot.pomodoroWorkSeconds.coerceAtLeast(60L)
+        val finishedBreakLabel = if (snapshot.isLongBreak) "Long break" else "Short break"
+
+        if (snapshot.isPomodoro && snapshot.autoAdvancePomodoro) {
+            val next = snapshot.copy(
+                phase = FocusPhase.RUNNING,
+                startedAtMs = nowMs,
+                endsAtMs = nowMs + workSeconds * 1000L,
+                totalSeconds = workSeconds,
+                selectedDurationSeconds = workSeconds,
+                pausedRemainingSeconds = 0L,
+                pausedFromBreak = false,
+                pomodoroRound = nextRound,
+                isLongBreak = false,
+                activeSessionId = nextSessionIdGenerator(),
+                completedBreak = false,
+                pendingLongBreak = false,
+                pendingNextRound = false,
+            )
+            TimerCompletionOutcome(
+                nextState = next,
+                shouldRecordFocusSession = false,
+                sessionIdToRecord = "",
+                sessionLabel = snapshot.label.ifBlank { "Focus" },
+                sessionMinutes = 0,
+                sessionIsPomodoro = true,
+                sessionTimestampMs = completedAtMs,
+                notificationTitle = "$finishedBreakLabel finished",
+                notificationBody = "Focus round $nextRound/$totalRounds started (${formatSecondsCompact(workSeconds)}).",
+                nextAction = "PAUSE",
+                nextActionLabel = "Pause",
+            )
+        } else {
+            val next = snapshot.copy(
+                phase = FocusPhase.COMPLETED,
+                startedAtMs = 0L,
+                endsAtMs = 0L,
+                totalSeconds = workSeconds,
+                selectedDurationSeconds = workSeconds,
+                pausedRemainingSeconds = 0L,
+                pausedFromBreak = false,
+                pomodoroRound = nextRound,
+                isLongBreak = false,
+                activeSessionId = "",
+                completedBreak = true,
+                pendingLongBreak = false,
+                pendingNextRound = true,
+            )
+            TimerCompletionOutcome(
+                nextState = next,
+                shouldRecordFocusSession = false,
+                sessionIdToRecord = "",
+                sessionLabel = snapshot.label.ifBlank { "Focus" },
+                sessionMinutes = 0,
+                sessionIsPomodoro = snapshot.isPomodoro,
+                sessionTimestampMs = completedAtMs,
+                notificationTitle = "$finishedBreakLabel finished",
+                notificationBody = "Ready for focus round $nextRound/$totalRounds?",
+                nextAction = "START_NEXT_ROUND",
+                nextActionLabel = "Start focus",
+            )
+        }
+    }
+}

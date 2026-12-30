@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -42,6 +44,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -52,6 +56,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,14 +104,14 @@ fun TimePickerWheelSheet(
     val haptic = LocalHapticFeedback.current
 
     val clampedInit = initialSeconds.coerceIn(0L, MAX_FOCUS_SECONDS)
-    var hours by remember { mutableIntStateOf((clampedInit / 3600L).toInt()) }
-    var minutes by remember { mutableIntStateOf(((clampedInit % 3600L) / 60L).toInt()) }
-    var seconds by remember { mutableIntStateOf((clampedInit % 60L).toInt()) }
+    var hours by rememberSaveable { mutableIntStateOf((clampedInit / 3600L).toInt()) }
+    var minutes by rememberSaveable { mutableIntStateOf(((clampedInit % 3600L) / 60L).toInt()) }
+    var seconds by rememberSaveable { mutableIntStateOf((clampedInit % 60L).toInt()) }
 
-    var typingMode by remember { mutableStateOf(false) }
-    var hoursText by remember { mutableStateOf(hours.toString().padStart(2, '0')) }
-    var minutesText by remember { mutableStateOf(minutes.toString().padStart(2, '0')) }
-    var secondsText by remember { mutableStateOf(seconds.toString().padStart(2, '0')) }
+    var typingMode by rememberSaveable { mutableStateOf(false) }
+    var hoursText by rememberSaveable { mutableStateOf(hours.toString().padStart(2, '0')) }
+    var minutesText by rememberSaveable { mutableStateOf(minutes.toString().padStart(2, '0')) }
+    var secondsText by rememberSaveable { mutableStateOf(seconds.toString().padStart(2, '0')) }
 
     // Clamp minutes/seconds to 00 when hours reaches 24
     val effectiveTotalSeconds = if (typingMode) {
@@ -682,6 +687,7 @@ fun TwoStepStopConfirmDialog(
     onAdvanceStep: () -> Unit,
     onConfirmStop: () -> Unit,
     onDismiss: () -> Unit,
+    isBreak: Boolean = false,
 ) {
     val haptic = LocalHapticFeedback.current
 
@@ -728,7 +734,12 @@ fun TwoStepStopConfirmDialog(
                     }
 
                     Text(
-                        text = if (!isFinalStep) "Leave this session?" else "Stop timer now?",
+                        text = when {
+                            isBreak && !isFinalStep -> "Skip this break?"
+                            isBreak -> "Skip break now?"
+                            !isFinalStep -> "Leave this session?"
+                            else -> "Stop timer now?"
+                        },
                         style = MaterialTheme.typography.headlineSmall.copy(
                             fontFamily = FrauncesFontFamily,
                             fontWeight = FontWeight.Normal,
@@ -738,10 +749,11 @@ fun TwoStepStopConfirmDialog(
                     )
 
                     Text(
-                        text = if (!isFinalStep) {
-                            "Take a breath. You're still inside your focus window."
-                        } else {
-                            "Confirm once more to end this session and return to the dial."
+                        text = when {
+                            isBreak && !isFinalStep -> "You can jump back into focus or return to the dial."
+                            isBreak -> "Confirm once more to end your break."
+                            !isFinalStep -> "Take a breath. You're still inside your focus window."
+                            else -> "Confirm once more to end this session and return to the dial."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = GatekeeperMutedText,
@@ -766,7 +778,12 @@ fun TwoStepStopConfirmDialog(
                         ),
                     ) {
                         Text(
-                            text = if (!isFinalStep) "Keep focusing" else "Stay focused",
+                            text = when {
+                                isBreak && !isFinalStep -> "Keep resting"
+                                isBreak -> "Stay on break"
+                                !isFinalStep -> "Keep focusing"
+                                else -> "Stay focused"
+                            },
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         )
                     }
@@ -787,7 +804,11 @@ fun TwoStepStopConfirmDialog(
                             .testTag(if (!isFinalStep) "stop_dialog_continue" else "stop_dialog_confirm_stop"),
                     ) {
                         Text(
-                            text = if (!isFinalStep) "Continue stopping" else "Stop timer",
+                            text = when {
+                                isBreak -> "Skip break"
+                                !isFinalStep -> "Continue stopping"
+                                else -> "Stop timer"
+                            },
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
                             color = if (isFinalStep) Color(0xFFE09F87) else GatekeeperMutedText,
                         )
@@ -797,3 +818,413 @@ fun TwoStepStopConfirmDialog(
         }
     }
 }
+
+/**
+ * Configuration sheet for Pomodoro cadence (work, short break, long break, rounds, auto-advance).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PomodoroSettingsSheet(
+    initialWorkSeconds: Long,
+    initialShortBreakSeconds: Long,
+    initialLongBreakSeconds: Long,
+    initialRoundsBeforeLongBreak: Int,
+    initialAutoAdvance: Boolean,
+    onSave: (workSeconds: Long, shortBreakSeconds: Long, longBreakSeconds: Long, roundsBeforeLongBreak: Int, autoAdvance: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val haptic = LocalHapticFeedback.current
+
+    var workMinutes by rememberSaveable { mutableIntStateOf((initialWorkSeconds / 60L).toInt().coerceAtLeast(1)) }
+    var shortBreakMinutes by rememberSaveable { mutableIntStateOf((initialShortBreakSeconds / 60L).toInt().coerceAtLeast(1)) }
+    var longBreakMinutes by rememberSaveable { mutableIntStateOf((initialLongBreakSeconds / 60L).toInt().coerceAtLeast(1)) }
+    var rounds by rememberSaveable { mutableIntStateOf(initialRoundsBeforeLongBreak.coerceIn(2, 6)) }
+    var autoAdvance by rememberSaveable { mutableStateOf(initialAutoAdvance) }
+
+    val workOptions = remember { listOf(15, 25, 30, 45, 50, 60) }
+    val shortBreakOptions = remember { listOf(3, 5, 10, 15) }
+    val longBreakOptions = remember { listOf(10, 15, 20, 30) }
+    val roundOptions = remember { listOf(2, 3, 4, 5, 6) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = GatekeeperBgMid,
+        contentColor = GatekeeperAiText,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 12.dp, bottom = 6.dp)
+                    .size(width = 36.dp, height = 4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(GatekeeperMutedText.copy(alpha = 0.38f)),
+            )
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 28.dp)
+                .testTag("pomodoro_settings_sheet"),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Pomodoro rhythm",
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontFamily = FrauncesFontFamily,
+                        fontWeight = FontWeight.Normal,
+                    ),
+                    color = GatekeeperAiText,
+                )
+                Text(
+                    text = "Tune focus blocks, breaks, and long-break cadence",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GatekeeperMutedText,
+                )
+            }
+
+            OptionChipGroup(
+                title = "Focus duration",
+                options = workOptions,
+                selectedValue = workMinutes,
+                labelFor = { "${it}m" },
+                tagPrefix = "pomodoro_work",
+                onSelect = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    workMinutes = it
+                },
+            )
+
+            OptionChipGroup(
+                title = "Short break",
+                options = shortBreakOptions,
+                selectedValue = shortBreakMinutes,
+                labelFor = { "${it}m" },
+                tagPrefix = "pomodoro_short_break",
+                onSelect = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    shortBreakMinutes = it
+                },
+            )
+
+            OptionChipGroup(
+                title = "Long break",
+                options = longBreakOptions,
+                selectedValue = longBreakMinutes,
+                labelFor = { "${it}m" },
+                tagPrefix = "pomodoro_long_break",
+                onSelect = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    longBreakMinutes = it
+                },
+            )
+
+            OptionChipGroup(
+                title = "Rounds before long break",
+                options = roundOptions,
+                selectedValue = rounds,
+                labelFor = { "$it" },
+                tagPrefix = "pomodoro_rounds",
+                onSelect = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    rounds = it
+                },
+            )
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = GatekeeperAiBubble,
+                border = BorderStroke(1.dp, GatekeeperInputBorder),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Auto-advance",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                            color = GatekeeperAiText,
+                        )
+                        Text(
+                            text = "Automatically start breaks and next focus rounds",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GatekeeperMutedText,
+                        )
+                    }
+                    Switch(
+                        checked = autoAdvance,
+                        onCheckedChange = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            autoAdvance = it
+                        },
+                        modifier = Modifier.testTag("pomodoro_auto_advance_toggle"),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = GatekeeperSageInk,
+                            checkedTrackColor = GatekeeperSageBubble,
+                        ),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.height(50.dp),
+                ) {
+                    Text("Cancel", color = GatekeeperMutedText)
+                }
+                Button(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onSave(
+                            workMinutes * 60L,
+                            shortBreakMinutes * 60L,
+                            longBreakMinutes * 60L,
+                            rounds,
+                            autoAdvance,
+                        )
+                        onDismiss()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp)
+                        .testTag("pomodoro_settings_save"),
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = GatekeeperSageBubble,
+                        contentColor = GatekeeperSageInk,
+                    ),
+                ) {
+                    Text(
+                        text = "Save rhythm",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OptionChipGroup(
+    title: String,
+    options: List<Int>,
+    selectedValue: Int,
+    labelFor: (Int) -> String,
+    tagPrefix: String,
+    onSelect: (Int) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            color = GatekeeperMutedText,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            options.forEach { option ->
+                val selected = option == selectedValue
+                Surface(
+                    onClick = { onSelect(option) },
+                    modifier = Modifier
+                        .height(40.dp)
+                        .testTag("${tagPrefix}_$option"),
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (selected) GatekeeperSageBubble else GatekeeperAiBubble,
+                    border = BorderStroke(
+                        1.dp,
+                        if (selected) GatekeeperSageBubble else GatekeeperInputBorder,
+                    ),
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = labelFor(option),
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (selected) GatekeeperSageInk else GatekeeperAiText,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Lightweight sheet to set or clear an optional label for the upcoming focus session.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FocusLabelSheet(
+    initialLabel: String,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val haptic = LocalHapticFeedback.current
+    var draft by rememberSaveable { mutableStateOf(initialLabel) }
+    val suggestions = remember { listOf("Deep work", "Study", "Reading", "Writing") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = GatekeeperBgMid,
+        contentColor = GatekeeperAiText,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 12.dp, bottom = 6.dp)
+                    .size(width = 36.dp, height = 4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(GatekeeperMutedText.copy(alpha = 0.38f)),
+            )
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 28.dp)
+                .testTag("focus_label_sheet"),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(
+                text = "Session label",
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontFamily = FrauncesFontFamily,
+                    fontWeight = FontWeight.Normal,
+                ),
+                color = GatekeeperAiText,
+            )
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = GatekeeperInputBg,
+                border = BorderStroke(1.dp, GatekeeperInputBorder),
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (draft.isEmpty()) {
+                        Text(
+                            text = "e.g. Deep work, Exam prep",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = GatekeeperMutedText.copy(alpha = 0.65f),
+                        )
+                    }
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = { draft = it.take(60) },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = GatekeeperAiText),
+                        cursorBrush = SolidColor(GatekeeperSageBubble),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("focus_label_input"),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                suggestions.forEach { preset ->
+                    val selected = draft.equals(preset, ignoreCase = true)
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            draft = preset
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (selected) GatekeeperSageBubble.copy(alpha = 0.2f) else GatekeeperAiBubble,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) GatekeeperSageBubble else GatekeeperInputBorder,
+                        ),
+                    ) {
+                        Text(
+                            text = preset,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) GatekeeperSageBubble else GatekeeperAiText,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (draft.isNotEmpty()) {
+                    TextButton(
+                        onClick = { draft = "" },
+                        modifier = Modifier.height(50.dp),
+                    ) {
+                        Text("Clear", color = GatekeeperMutedText)
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.height(50.dp),
+                ) {
+                    Text("Cancel", color = GatekeeperMutedText)
+                }
+                Button(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onSave(draft.trim())
+                        onDismiss()
+                    },
+                    modifier = Modifier
+                        .height(50.dp)
+                        .testTag("focus_label_save"),
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = GatekeeperSageBubble,
+                        contentColor = GatekeeperSageInk,
+                    ),
+                ) {
+                    Text(
+                        text = "Save",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    )
+                }
+            }
+        }
+    }
+}
+

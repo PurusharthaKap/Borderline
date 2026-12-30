@@ -126,10 +126,19 @@ fun LimitEditorSheet(
         mergeAppChoices(installedApps, guardedApps)
     }
 
-    val initialPackages = remember(existing) { existing?.packages().orEmpty() }
-    val selectedApps = remember(existing, allChoices) {
+    val initialPackages = remember(existing?.id) { existing?.packages().orEmpty() }
+    val selectedPackageKeys = androidx.compose.runtime.saveable.rememberSaveable(
+        existing?.id,
+        saver = androidx.compose.runtime.saveable.listSaver(
+            save = { it.toList() },
+            restore = { mutableStateListOf<String>().apply { addAll(it) } },
+        ),
+    ) {
+        mutableStateListOf<String>().apply { addAll(initialPackages) }
+    }
+    val selectedApps = remember(existing?.id) {
         mutableStateListOf<InstalledAppInfo>().apply {
-            initialPackages.forEach { pkg ->
+            selectedPackageKeys.forEach { pkg ->
                 val match = allChoices.firstOrNull { it.packageName == pkg }
                     ?: guardedApps.firstOrNull { it.packageName == pkg }?.let {
                         InstalledAppInfo(it.packageName, it.displayName, it.monogram, it.accentHex)
@@ -141,6 +150,17 @@ fun LimitEditorSheet(
                         accentHex = 0xFF1A544E,
                     )
                 add(match)
+            }
+        }
+    }
+    // B3: Update display metadata when allChoices refreshes asynchronously without wiping user selections.
+    androidx.compose.runtime.LaunchedEffect(allChoices) {
+        val lookup = allChoices.associateBy { it.packageName }
+        for (i in selectedApps.indices) {
+            val current = selectedApps[i]
+            val refreshed = lookup[current.packageName]
+            if (refreshed != null && refreshed != current) {
+                selectedApps[i] = refreshed
             }
         }
     }
@@ -158,15 +178,15 @@ fun LimitEditorSheet(
         )
     }
 
-    var selectedMinutes by remember(existing) { mutableIntStateOf(existing?.limitMinutes ?: 45) }
-    var customMinutesInput by remember(existing) {
+    var selectedMinutes by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) { mutableIntStateOf(existing?.limitMinutes ?: 45) }
+    var customMinutesInput by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) {
         val m = existing?.limitMinutes ?: 45
         mutableStateOf(if (m > 0 && presets.none { it.first == m }) m.toString() else "")
     }
-    var isShared by remember(existing) { mutableStateOf(existing?.isShared ?: false) }
-    var daysMask by remember(existing) { mutableIntStateOf(existing?.daysMask ?: DaysMask.EVERY_DAY) }
-    var isEnabled by remember(existing) { mutableStateOf(existing?.isEnabled ?: true) }
-    var showAppPicker by remember { mutableStateOf(false) }
+    var isShared by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) { mutableStateOf(existing?.isShared ?: false) }
+    var daysMask by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) { mutableIntStateOf(existing?.daysMask ?: DaysMask.EVERY_DAY) }
+    var isEnabled by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) { mutableStateOf(existing?.isEnabled ?: true) }
+    var showAppPicker by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -271,7 +291,10 @@ fun LimitEditorSheet(
                                     }
                                 }
                                 IconButton(
-                                    onClick = { selectedApps.removeAt(idx) },
+                                    onClick = {
+                                        selectedPackageKeys.remove(app.packageName)
+                                        selectedApps.removeAt(idx)
+                                    },
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.DeleteOutline,
@@ -404,17 +427,28 @@ fun LimitEditorSheet(
                     }
                 }
 
+                val parsedCustomMinutes = customMinutesInput.toIntOrNull()
+                val isCustomMinutesError = customMinutesInput.isNotBlank() &&
+                    (parsedCustomMinutes == null || parsedCustomMinutes !in 1..360)
+
                 OutlinedTextField(
                     value = customMinutesInput,
                     onValueChange = { raw ->
                         val digits = raw.filter { it.isDigit() }.take(3)
                         customMinutesInput = digits
-                        digits.toIntOrNull()?.let { parsed ->
-                            selectedMinutes = parsed.coerceIn(0, 360)
+                        val parsed = digits.toIntOrNull()
+                        if (parsed != null && parsed in 1..360) {
+                            selectedMinutes = parsed
                         }
                     },
                     label = { Text("Custom minutes (1–360)", color = GatekeeperMutedText) },
                     placeholder = { Text("e.g. 45", color = GatekeeperMutedText.copy(alpha = 0.55f)) },
+                    isError = isCustomMinutesError,
+                    supportingText = if (isCustomMinutesError) {
+                        { Text("Enter a number between 1 and 360.", color = GatekeeperHoldAccent) }
+                    } else {
+                        null
+                    },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     shape = RoundedCornerShape(16.dp),
@@ -431,6 +465,11 @@ fun LimitEditorSheet(
                 onChange = { daysMask = it },
             )
 
+            val canSaveLimit = selectedApps.isNotEmpty() && (
+                customMinutesInput.isBlank() ||
+                    (customMinutesInput.toIntOrNull()?.let { it in 1..360 } == true)
+                )
+
             // Action buttons
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -446,17 +485,22 @@ fun LimitEditorSheet(
                 }
                 Button(
                     onClick = {
+                        val effectiveMinutes = if (customMinutesInput.isNotBlank()) {
+                            customMinutesInput.toIntOrNull()?.coerceIn(1, 360) ?: return@Button
+                        } else {
+                            selectedMinutes.coerceIn(0, 360)
+                        }
                         onSave(
                             existing?.id ?: 0L,
                             "",
                             selectedApps.toList(),
-                            selectedMinutes.coerceIn(0, 360),
+                            effectiveMinutes,
                             isShared && selectedApps.size > 1,
                             daysMask.takeIf { it != 0 } ?: DaysMask.EVERY_DAY,
                             isEnabled,
                         )
                     },
-                    enabled = selectedApps.isNotEmpty(),
+                    enabled = canSaveLimit,
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = GatekeeperSageBubble,
@@ -484,6 +528,8 @@ fun LimitEditorSheet(
             initialSelectedPackages = selectedApps.map { it.packageName }.toSet(),
             onDismiss = { showAppPicker = false },
             onConfirm = { picked ->
+                selectedPackageKeys.clear()
+                selectedPackageKeys.addAll(picked.map { it.packageName })
                 selectedApps.clear()
                 selectedApps.addAll(picked)
                 showAppPicker = false
@@ -516,18 +562,28 @@ fun ScheduleEditorSheet(
         mergeAppChoices(installedApps, guardedApps)
     }
 
-    var name by remember(existing) { mutableStateOf(existing?.name ?: "Mornings") }
-    var templateKey by remember(existing) { mutableStateOf(existing?.templateKey ?: "morning") }
-    var startMinutes by remember(existing) { mutableIntStateOf(existing?.startMinutes ?: (6 * 60 + 30)) }
-    var endMinutes by remember(existing) { mutableIntStateOf(existing?.endMinutes ?: (9 * 60)) }
-    var daysMask by remember(existing) { mutableIntStateOf(existing?.daysMask ?: DaysMask.EVERY_DAY) }
-    var isEnabled by remember(existing) { mutableStateOf(existing?.isEnabled ?: true) }
-    var applyToAllGuarded by remember(existing) {
+    var name by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) { mutableStateOf(existing?.name ?: "Mornings") }
+    var templateKey by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) { mutableStateOf(existing?.templateKey ?: "morning") }
+    var startMinutes by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) { mutableIntStateOf(existing?.startMinutes ?: (6 * 60 + 30)) }
+    var endMinutes by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) { mutableIntStateOf(existing?.endMinutes ?: (9 * 60)) }
+    var daysMask by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) { mutableIntStateOf(existing?.daysMask ?: DaysMask.EVERY_DAY) }
+    var isEnabled by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) { mutableStateOf(existing?.isEnabled ?: true) }
+    var applyToAllGuarded by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) {
         mutableStateOf(existing == null || existing.packages().isEmpty())
     }
-    val selectedApps = remember(existing, allChoices) {
+    val initialSchedulePackages = remember(existing?.id) { existing?.packages().orEmpty() }
+    val selectedPackageKeys = androidx.compose.runtime.saveable.rememberSaveable(
+        existing?.id,
+        saver = androidx.compose.runtime.saveable.listSaver(
+            save = { it.toList() },
+            restore = { mutableStateListOf<String>().apply { addAll(it) } },
+        ),
+    ) {
+        mutableStateListOf<String>().apply { addAll(initialSchedulePackages) }
+    }
+    val selectedApps = remember(existing?.id) {
         mutableStateListOf<InstalledAppInfo>().apply {
-            existing?.packages()?.forEach { pkg ->
+            selectedPackageKeys.forEach { pkg ->
                 val match = allChoices.firstOrNull { it.packageName == pkg }
                     ?: guardedApps.firstOrNull { it.packageName == pkg }?.let {
                         InstalledAppInfo(it.packageName, it.displayName, it.monogram, it.accentHex)
@@ -542,10 +598,21 @@ fun ScheduleEditorSheet(
             }
         }
     }
+    // B3: Update display metadata when allChoices refreshes asynchronously without wiping user selections.
+    androidx.compose.runtime.LaunchedEffect(allChoices) {
+        val lookup = allChoices.associateBy { it.packageName }
+        for (i in selectedApps.indices) {
+            val current = selectedApps[i]
+            val refreshed = lookup[current.packageName]
+            if (refreshed != null && refreshed != current) {
+                selectedApps[i] = refreshed
+            }
+        }
+    }
 
-    var showStartTimePicker by remember { mutableStateOf(false) }
-    var showEndTimePicker by remember { mutableStateOf(false) }
-    var showAppPicker by remember { mutableStateOf(false) }
+    var showStartTimePicker by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var showEndTimePicker by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var showAppPicker by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -696,6 +763,12 @@ fun ScheduleEditorSheet(
                 if (endMinutes < startMinutes) {
                     Text(
                         text = "Overnight window — stays active past midnight until ${formatTimeOfDay(endMinutes)}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GatekeeperMutedText,
+                    )
+                } else if (endMinutes == startMinutes) {
+                    Text(
+                        text = "Active all day (24 hours).",
                         style = MaterialTheme.typography.bodySmall,
                         color = GatekeeperMutedText,
                     )
@@ -854,6 +927,8 @@ fun ScheduleEditorSheet(
             initialSelectedPackages = selectedApps.map { it.packageName }.toSet(),
             onDismiss = { showAppPicker = false },
             onConfirm = { picked ->
+                selectedPackageKeys.clear()
+                selectedPackageKeys.addAll(picked.map { it.packageName })
                 selectedApps.clear()
                 selectedApps.addAll(picked)
                 showAppPicker = false

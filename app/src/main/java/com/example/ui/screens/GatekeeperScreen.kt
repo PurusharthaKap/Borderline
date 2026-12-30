@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -57,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -113,11 +115,14 @@ fun GatekeeperScreen(
     onEndEmergencyPass: () -> Unit,
     onClearLocalHistory: () -> Unit,
     modifier: Modifier = Modifier,
+    hasRequiredPermissions: Boolean = true,
+    onSetProtectionEnabled: (Boolean) -> Unit = {},
 ) {
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    var draftName by remember { mutableStateOf(preferences.gatekeeperName) }
-    var showClearDialog by remember { mutableStateOf(false) }
+    var draftName by rememberSaveable { mutableStateOf(preferences.gatekeeperName) }
+    var hasEditedName by rememberSaveable { mutableStateOf(false) }
+    var showClearDialog by rememberSaveable { mutableStateOf(false) }
 
     val personalities = GatekeeperPersonality.entries
     val pagerState = rememberPagerState(
@@ -141,7 +146,7 @@ fun GatekeeperScreen(
     }
 
     LaunchedEffect(preferences.gatekeeperName) {
-        if (draftName.isBlank()) {
+        if (!hasEditedName) {
             draftName = preferences.gatekeeperName
         }
     }
@@ -239,6 +244,76 @@ fun GatekeeperScreen(
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            // 24/7 Protection Toggle Card
+            item {
+                val isProtected = preferences.protectionEnabled && hasRequiredPermissions
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 22.dp)
+                        .testTag("protection_toggle_card"),
+                    shape = RoundedCornerShape(24.dp),
+                    color = if (isProtected) Color(0xFF1A281E) else GatekeeperAiBubble,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isProtected) GatekeeperSageBubble.copy(alpha = 0.35f) else GatekeeperInputBorder,
+                    ),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Shield,
+                                contentDescription = null,
+                                tint = if (isProtected) GatekeeperSageBubble else GatekeeperMutedText,
+                                modifier = Modifier.size(21.dp),
+                            )
+                            Column {
+                                Text(
+                                    text = "24/7 Protection",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = GatekeeperAiText,
+                                )
+                                Text(
+                                    text = when {
+                                        !hasRequiredPermissions -> "Grant overlay & usage permissions to enable."
+                                        preferences.protectionEnabled -> "Actively guarding your apps in the background."
+                                        else -> "Paused. Guarded apps will open without check-ins."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = GatekeeperMutedText,
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = preferences.protectionEnabled && hasRequiredPermissions,
+                            onCheckedChange = { enabled ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSetProtectionEnabled(enabled)
+                            },
+                            modifier = Modifier.testTag("protection_toggle_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = GatekeeperSageInk,
+                                checkedTrackColor = GatekeeperSageBubble,
+                                uncheckedThumbColor = GatekeeperMutedText,
+                                uncheckedTrackColor = Color(0xFF283029),
+                                uncheckedBorderColor = GatekeeperInputBorder,
+                            ),
+                        )
                     }
                 }
             }
@@ -419,7 +494,10 @@ fun GatekeeperScreen(
                         ) {
                             OutlinedTextField(
                                 value = draftName,
-                                onValueChange = { draftName = it.take(28) },
+                                onValueChange = {
+                                    hasEditedName = true
+                                    draftName = it.take(28)
+                                },
                                 singleLine = true,
                                 shape = RoundedCornerShape(999.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
@@ -437,7 +515,10 @@ fun GatekeeperScreen(
                                 placeholder = { Text("Future Me", color = GatekeeperMutedText) },
                             )
                             Button(
-                                onClick = { onSetName(draftName) },
+                                onClick = {
+                                    hasEditedName = false
+                                    onSetName(draftName)
+                                },
                                 enabled = draftName.trim().isNotBlank() && draftName.trim() != preferences.gatekeeperName,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = GatekeeperSageBubble,
@@ -463,6 +544,7 @@ fun GatekeeperScreen(
                                 val active = preferences.gatekeeperName == preset
                                 Surface(
                                     onClick = {
+                                        hasEditedName = false
                                         draftName = preset
                                         onSetName(preset)
                                     },

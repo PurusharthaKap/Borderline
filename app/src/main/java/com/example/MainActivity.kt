@@ -1,7 +1,9 @@
 package com.example
 
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -46,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,7 +95,10 @@ class MainActivity : ComponentActivity() {
         // STEP 1: Configure App Check with launch intent before any UI, ViewModels, or Firebase calls
         configureAppCheck(this, intent)
 
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
 
         setContent {
             ThresholdTheme {
@@ -127,8 +133,8 @@ private fun ThresholdApp(viewModel: ThresholdViewModel) {
     val focusState by viewModel.focusState.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
 
-    var showCheckInOverlay by remember { mutableStateOf(false) }
-    var showEmergencySheet by remember { mutableStateOf(false) }
+    var showCheckInOverlay by rememberSaveable { mutableStateOf(false) }
+    var showEmergencySheet by rememberSaveable { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -137,6 +143,7 @@ private fun ThresholdApp(viewModel: ThresholdViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshSystemState()
+                viewModel.reconcileTimerState()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -203,7 +210,9 @@ private fun ThresholdApp(viewModel: ThresholdViewModel) {
                 snackbarHost = {
                     SnackbarHost(
                         hostState = snackbarHostState,
-                        modifier = Modifier.padding(bottom = if (!useNavRail && !isFocusRunningFullScreen) 88.dp else 0.dp),
+                        modifier = Modifier.padding(
+                            bottom = if (!useNavRail && !isFocusRunningFullScreen && !showCheckInOverlay) 88.dp else 0.dp,
+                        ),
                     )
                 },
                 containerColor = GatekeeperBgBottom,
@@ -262,13 +271,22 @@ private fun ThresholdApp(viewModel: ThresholdViewModel) {
                                     guardedApps = apps.filter { it.isGuarded },
                                     protectionEnabled = preferences.protectionEnabled && hasOverlayPermission && hasUsageAccess,
                                     nowMs = nowMs,
+                                    hasNotificationPermission = hasNotificationPermission,
                                     onSetDurationSeconds = viewModel::setFocusDurationSeconds,
                                     onSetSkyMode = viewModel::setFocusSkyMode,
                                     onTogglePomodoro = viewModel::togglePomodoroMode,
                                     onStart = { viewModel.startFocusSession() },
+                                    onPause = viewModel::pauseFocusSession,
+                                    onResume = viewModel::resumeFocusSession,
                                     onEndEarly = viewModel::endFocusSessionEarly,
+                                    onSkipBreak = viewModel::skipBreak,
                                     onStartBreak = viewModel::startPomodoroBreak,
+                                    onStartNextRound = viewModel::startNextPomodoroRound,
+                                    onDismissCompleted = viewModel::dismissCompletedFocus,
                                     onReset = viewModel::resetFocusSetup,
+                                    onUpdatePomodoroConfig = viewModel::updatePomodoroConfig,
+                                    onUpdateLabel = viewModel::updateFocusLabel,
+                                    onNotificationPermissionResult = viewModel::refreshSystemState,
                                     onOpenApps = { navigateToPage(1) },
                                     onOpenGatekeeperSettings = { navigateToPage(3) },
                                 )
@@ -299,6 +317,7 @@ private fun ThresholdApp(viewModel: ThresholdViewModel) {
                                     onEndEmergencyPass = viewModel::endEmergencyPassEarly,
                                     onEndAppPass = viewModel::endActiveAppPassEarly,
                                     onNavigateApps = { navigateToPage(1) },
+                                    limitGroups = limitGroups,
                                 )
                                 3 -> GatekeeperScreen(
                                     preferences = preferences,
@@ -311,6 +330,8 @@ private fun ThresholdApp(viewModel: ThresholdViewModel) {
                                     onActivateEmergencyPass = viewModel::activateEmergencyPass,
                                     onEndEmergencyPass = viewModel::endEmergencyPassEarly,
                                     onClearLocalHistory = viewModel::clearLocalHistory,
+                                    hasRequiredPermissions = hasOverlayPermission && hasUsageAccess,
+                                    onSetProtectionEnabled = viewModel::setProtectionEnabled,
                                 )
                             }
                         }
@@ -385,6 +406,7 @@ private fun ThresholdApp(viewModel: ThresholdViewModel) {
                     showCheckInOverlay = false
                     viewModel.resetCheckIn()
                 },
+                nowMs = nowMs,
             )
         }
 

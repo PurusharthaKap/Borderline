@@ -7,6 +7,10 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AppLimitGroupEntity
 import com.example.data.ChatTurn
 import com.example.data.CheckInRecordEntity
+import com.example.data.DEFAULT_POMODORO_LONG_BREAK_SECONDS
+import com.example.data.DEFAULT_POMODORO_ROUNDS_BEFORE_LONG_BREAK
+import com.example.data.DEFAULT_POMODORO_SHORT_BREAK_SECONDS
+import com.example.data.DEFAULT_POMODORO_WORK_SECONDS
 import com.example.data.DaysMask
 import com.example.data.EmergencyDuration
 import com.example.data.EmergencyPassLogEntity
@@ -22,8 +26,10 @@ import com.example.data.PreferencesRepository
 import com.example.data.ScheduleEntity
 import com.example.data.ThresholdDatabase
 import com.example.data.ThresholdLocalRepository
+import com.example.data.TimerStateSnapshot
 import com.example.data.UsageStatsHelper
 import com.example.data.todayDateKey
+import com.example.service.FocusTimerController
 import com.example.service.GatekeeperMonitorService
 import com.example.ui.components.GatekeeperChatItem
 import kotlinx.coroutines.CancellationException
@@ -51,22 +57,60 @@ data class GatekeeperChatUiState(
     val passClaimed: Boolean = false,
 )
 
-enum class FocusPhase { SETUP, RUNNING, PAUSED, BREAK_RUNNING, COMPLETED }
+typealias FocusPhase = com.example.data.FocusPhase
 
-const val MAX_FOCUS_SECONDS = 24L * 3600L
+const val MAX_FOCUS_SECONDS = com.example.data.MAX_FOCUS_SECONDS
 
 data class FocusUiState(
     val phase: FocusPhase = FocusPhase.SETUP,
-    val selectedDurationSeconds: Long = 25 * 60L,
+    val selectedDurationSeconds: Long = DEFAULT_POMODORO_WORK_SECONDS,
     val isPomodoro: Boolean = true,
     val label: String = "",
-    val totalSeconds: Long = 25 * 60L,
-    val remainingSeconds: Long = 25 * 60L,
+    val totalSeconds: Long = DEFAULT_POMODORO_WORK_SECONDS,
+    val remainingSeconds: Long = DEFAULT_POMODORO_WORK_SECONDS,
     val completedFocusMinutes: Int = 0,
+    val startedAtMs: Long = 0L,
+    val endsAtMs: Long = 0L,
+    val pausedFromBreak: Boolean = false,
+    val pomodoroWorkSeconds: Long = DEFAULT_POMODORO_WORK_SECONDS,
+    val pomodoroShortBreakSeconds: Long = DEFAULT_POMODORO_SHORT_BREAK_SECONDS,
+    val pomodoroLongBreakSeconds: Long = DEFAULT_POMODORO_LONG_BREAK_SECONDS,
+    val pomodoroRoundsBeforeLongBreak: Int = DEFAULT_POMODORO_ROUNDS_BEFORE_LONG_BREAK,
+    val pomodoroRound: Int = 1,
+    val isLongBreak: Boolean = false,
+    val autoAdvancePomodoro: Boolean = true,
+    val completedBreak: Boolean = false,
+    val pendingLongBreak: Boolean = false,
+    val pendingNextRound: Boolean = false,
+    val phaseLabel: String = "Pomodoro",
 ) {
     val selectedDurationMinutes: Int
         get() = (selectedDurationSeconds / 60L).toInt()
 }
+
+private fun TimerStateSnapshot.toFocusUiState(nowMs: Long): FocusUiState = FocusUiState(
+    phase = phase,
+    selectedDurationSeconds = selectedDurationSeconds,
+    isPomodoro = isPomodoro,
+    label = label,
+    totalSeconds = totalSeconds,
+    remainingSeconds = remainingSeconds(nowMs),
+    completedFocusMinutes = completedFocusMinutes,
+    startedAtMs = startedAtMs,
+    endsAtMs = endsAtMs,
+    pausedFromBreak = pausedFromBreak,
+    pomodoroWorkSeconds = pomodoroWorkSeconds,
+    pomodoroShortBreakSeconds = pomodoroShortBreakSeconds,
+    pomodoroLongBreakSeconds = pomodoroLongBreakSeconds,
+    pomodoroRoundsBeforeLongBreak = pomodoroRoundsBeforeLongBreak,
+    pomodoroRound = pomodoroRound,
+    isLongBreak = isLongBreak,
+    autoAdvancePomodoro = autoAdvancePomodoro,
+    completedBreak = completedBreak,
+    pendingLongBreak = pendingLongBreak,
+    pendingNextRound = pendingNextRound,
+    phaseLabel = phaseDisplayTitle(),
+)
 
 class ThresholdViewModel(application: Application) : AndroidViewModel(application) {
     private val db = ThresholdDatabase.getInstance(application)
@@ -165,20 +209,51 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
-    private var focusTimerJob: Job? = null
+    private var latestTimerSnapshot: TimerStateSnapshot = TimerStateSnapshot()
     private var waitTimerJob: Job? = null
 
     init {
         refreshSystemState()
         loadInstalledApps()
+        observePersistedTimer()
+        reconcileTimerState()
         startClockTicker()
+    }
+
+    private fun observePersistedTimer() {
+        viewModelScope.launch {
+            prefsRepo.timerStateFlow.collect { snapshot ->
+                val now = System.currentTimeMillis()
+                latestTimerSnapshot = snapshot
+                _focusState.value = snapshot.toFocusUiState(now)
+            }
+        }
+    }
+
+    fun reconcileTimerState() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val reconciled = FocusTimerController.reconcile(ctx, now, postNotification = true)
+            latestTimerSnapshot = reconciled
+            _focusState.value = reconciled.toFocusUiState(now)
+        }
     }
 
     private fun startClockTicker() {
         viewModelScope.launch {
             while (true) {
                 delay(1000L)
-                _nowMs.value = System.currentTimeMillis()
+                val now = System.currentTimeMillis()
+                _nowMs.value = now
+                val snap = latestTimerSnapshot
+                if (snap.phase == FocusPhase.RUNNING || snap.phase == FocusPhase.BREAK_RUNNING) {
+                    if (snap.endsAtMs > 0L && now >= snap.endsAtMs) {
+                        reconcileTimerState()
+                    } else {
+                        _focusState.update { it.copy(remainingSeconds = snap.remainingSeconds(now)) }
+                    }
+                }
             }
         }
     }
@@ -257,18 +332,21 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         viewModelScope.launch {
-            prefsRepo.setProtectionEnabled(enabled)
-            runCatching {
-                if (enabled) {
-                    GatekeeperMonitorService.start(ctx)
+            if (enabled) {
+                val startResult = GatekeeperMonitorService.start(ctx)
+                if (startResult.isSuccess) {
+                    prefsRepo.setProtectionEnabled(true)
                     _statusMessage.value = "Gatekeeper protection active."
                 } else {
-                    GatekeeperMonitorService.stop(ctx)
-                    _statusMessage.value = "Gatekeeper protection paused."
+                    val error = startResult.exceptionOrNull()
+                    Log.e(TAG, "Failed to start monitor service", error)
+                    prefsRepo.setProtectionEnabled(false)
+                    _statusMessage.value = error?.localizedMessage ?: "Couldn't start guard service."
                 }
-            }.onFailure { e ->
-                Log.e(TAG, "Failed to toggle monitor service", e)
-                _statusMessage.value = e.localizedMessage ?: "Couldn't start guard service."
+            } else {
+                prefsRepo.setProtectionEnabled(false)
+                GatekeeperMonitorService.stop(ctx)
+                _statusMessage.value = "Gatekeeper protection paused."
             }
         }
     }
@@ -509,7 +587,7 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
                     isFocusBlockActive = currentPrefs.isFocusBlockActive(System.currentTimeMillis()),
                 )
 
-                localRepo.recordCheckIn(
+                localRepo.recordCheckInOffer(
                     CheckInRecordEntity(
                         packageName = app.packageName,
                         appName = app.displayName,
@@ -591,6 +669,7 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
             val expires = System.currentTimeMillis() + minutes * 60_000L
             GatekeeperMonitorService.onPassGranted(app.packageName, expires)
             prefsRepo.activateAppPass(app.packageName, app.displayName, minutes, expires)
+            localRepo.claimPassMinutes(app.packageName, minutes)
             _chatState.update { state ->
                 val latestPassId = state.messages.lastOrNull {
                     it is GatekeeperChatItem.AiMessage && it.decision == GatekeeperDecision.PASS && it.passMinutes > 0
@@ -626,7 +705,7 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
             val expires = System.currentTimeMillis() + minutes * 60_000L
             GatekeeperMonitorService.onPassGranted(app.packageName, expires)
             prefsRepo.activateAppPass(app.packageName, app.displayName, minutes, expires)
-            localRepo.recordCheckIn(
+            localRepo.recordCheckInOffer(
                 CheckInRecordEntity(
                     packageName = app.packageName,
                     appName = app.displayName,
@@ -642,12 +721,13 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
                     strictness = preferences.value.strictness,
                 )
             )
+            localRepo.claimPassMinutes(app.packageName, minutes)
             _chatState.update { it.copy(passClaimed = true) }
             _statusMessage.value = "${minutes}m pass active for ${app.displayName}."
         }
     }
 
-    // --- Focus Timer (0..24h with second precision) ---
+    // --- Focus & Pomodoro Timer (persistent, deadline-based, 0..24h) ---
     fun setFocusSkyMode(mode: FocusSkyMode) {
         viewModelScope.launch { prefsRepo.setFocusSkyMode(mode) }
     }
@@ -661,6 +741,10 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
                 remainingSeconds = safe,
             )
         }
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            FocusTimerController.setSelectedDurationSeconds(ctx, safe)
+        }
     }
 
     fun selectFocusDuration(minutes: Int) {
@@ -668,11 +752,42 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun togglePomodoroMode(enabled: Boolean) {
+        val ctx = getApplication<Application>()
         _focusState.update { it.copy(isPomodoro = enabled) }
+        viewModelScope.launch {
+            FocusTimerController.togglePomodoroMode(ctx, enabled)
+        }
     }
 
     fun updateFocusLabel(label: String) {
-        _focusState.update { it.copy(label = label.take(60)) }
+        val clean = label.take(60)
+        val ctx = getApplication<Application>()
+        _focusState.update { it.copy(label = clean) }
+        viewModelScope.launch {
+            FocusTimerController.updateLabel(ctx, clean)
+        }
+    }
+
+    fun updatePomodoroConfig(
+        workSeconds: Long,
+        shortBreakSeconds: Long,
+        longBreakSeconds: Long,
+        roundsBeforeLongBreak: Int,
+        autoAdvance: Boolean,
+    ) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val updated = FocusTimerController.updatePomodoroConfig(
+                context = ctx,
+                workSeconds = workSeconds,
+                shortBreakSeconds = shortBreakSeconds,
+                longBreakSeconds = longBreakSeconds,
+                roundsBeforeLongBreak = roundsBeforeLongBreak,
+                autoAdvance = autoAdvance,
+            )
+            latestTimerSnapshot = updated
+            _focusState.value = updated.toFocusUiState(System.currentTimeMillis())
+        }
     }
 
     fun startFocusSession(durationOverrideMinutes: Int? = null, labelOverride: String? = null) {
@@ -680,132 +795,105 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
             .coerceIn(0L, MAX_FOCUS_SECONDS)
         if (chosenSeconds <= 0L) return
 
-        focusTimerJob?.cancel()
+        val ctx = getApplication<Application>()
         val chosenLabel = labelOverride ?: _focusState.value.label
-        val endsAt = System.currentTimeMillis() + chosenSeconds * 1000L
+        val now = System.currentTimeMillis()
 
-        viewModelScope.launch { prefsRepo.setFocusBlockState(true, endsAt) }
-
-        _focusState.update {
-            it.copy(
-                phase = FocusPhase.RUNNING,
-                selectedDurationSeconds = chosenSeconds,
-                label = chosenLabel,
-                totalSeconds = chosenSeconds,
-                remainingSeconds = chosenSeconds,
+        // Persist atomically via Mutex-serialized controller, then update UI state
+        viewModelScope.launch {
+            val updated = FocusTimerController.startFocus(
+                context = ctx,
+                durationSecondsOverride = chosenSeconds,
+                labelOverride = chosenLabel,
+                nowMs = now,
             )
+            latestTimerSnapshot = updated
+            _focusState.value = updated.toFocusUiState(now)
         }
-        runFocusCountdown()
     }
 
     fun pauseFocusSession() {
-        focusTimerJob?.cancel()
-        viewModelScope.launch { prefsRepo.setFocusBlockState(false) }
-        _focusState.update { it.copy(phase = FocusPhase.PAUSED) }
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val updated = FocusTimerController.pause(ctx, now)
+            latestTimerSnapshot = updated
+            _focusState.value = updated.toFocusUiState(now)
+        }
     }
 
     fun resumeFocusSession() {
-        if (_focusState.value.phase == FocusPhase.PAUSED) {
-            val endsAt = System.currentTimeMillis() + _focusState.value.remainingSeconds * 1000L
-            viewModelScope.launch { prefsRepo.setFocusBlockState(true, endsAt) }
-            _focusState.update { it.copy(phase = FocusPhase.RUNNING) }
-            runFocusCountdown()
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val updated = FocusTimerController.resume(ctx, now)
+            latestTimerSnapshot = updated
+            _focusState.value = updated.toFocusUiState(now)
         }
     }
 
     fun endFocusSessionEarly() {
-        focusTimerJob?.cancel()
-        viewModelScope.launch { prefsRepo.setFocusBlockState(false) }
-        val current = _focusState.value
-        val elapsedMinutes = ((current.totalSeconds - current.remainingSeconds) / 60L).toInt()
-        if (elapsedMinutes >= 1 && current.phase != FocusPhase.BREAK_RUNNING) {
-            viewModelScope.launch {
-                localRepo.recordFocusSession(
-                    FocusSessionEntity(
-                        label = current.label.ifBlank { "Focus" },
-                        durationMinutes = (current.totalSeconds / 60L).toInt().coerceAtLeast(1),
-                        completedMinutes = elapsedMinutes,
-                        isPomodoro = current.isPomodoro,
-                        completed = false,
-                    )
-                )
-            }
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val updated = FocusTimerController.endEarly(ctx, now)
+            latestTimerSnapshot = updated
+            _focusState.value = updated.toFocusUiState(now)
         }
-        _focusState.value = FocusUiState(
-            selectedDurationSeconds = current.selectedDurationSeconds,
-            isPomodoro = current.isPomodoro,
-            totalSeconds = current.selectedDurationSeconds,
-            remainingSeconds = current.selectedDurationSeconds,
-        )
+    }
+
+    fun skipBreak() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val updated = FocusTimerController.skipBreak(ctx, now)
+            latestTimerSnapshot = updated
+            _focusState.value = updated.toFocusUiState(now)
+        }
     }
 
     fun startPomodoroBreak() {
-        focusTimerJob?.cancel()
-        viewModelScope.launch { prefsRepo.setFocusBlockState(false) }
-        val breakSeconds = 5 * 60L
-        _focusState.update {
-            it.copy(
-                phase = FocusPhase.BREAK_RUNNING,
-                totalSeconds = breakSeconds,
-                remainingSeconds = breakSeconds,
-            )
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val updated = FocusTimerController.startBreak(ctx, nowMs = now)
+            latestTimerSnapshot = updated
+            _focusState.value = updated.toFocusUiState(now)
         }
-        runFocusCountdown()
+    }
+
+    fun startNextPomodoroRound() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val updated = FocusTimerController.startNextRound(ctx, now)
+            latestTimerSnapshot = updated
+            _focusState.value = updated.toFocusUiState(now)
+        }
+    }
+
+    fun dismissCompletedFocus() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val updated = FocusTimerController.dismissCompleted(ctx, now)
+            latestTimerSnapshot = updated
+            _focusState.value = updated.toFocusUiState(now)
+        }
     }
 
     fun resetFocusSetup() {
-        focusTimerJob?.cancel()
-        viewModelScope.launch { prefsRepo.setFocusBlockState(false) }
-        val current = _focusState.value
-        _focusState.value = FocusUiState(
-            selectedDurationSeconds = current.selectedDurationSeconds,
-            isPomodoro = current.isPomodoro,
-            totalSeconds = current.selectedDurationSeconds,
-            remainingSeconds = current.selectedDurationSeconds,
-        )
-    }
-
-    private fun runFocusCountdown() {
-        focusTimerJob?.cancel()
-        focusTimerJob = viewModelScope.launch {
-            while (_focusState.value.remainingSeconds > 0) {
-                delay(1000L)
-                _focusState.update { it.copy(remainingSeconds = (it.remainingSeconds - 1).coerceAtLeast(0)) }
-            }
-            val finished = _focusState.value
-            prefsRepo.setFocusBlockState(false)
-            if (finished.phase == FocusPhase.RUNNING) {
-                val completedMins = ((finished.totalSeconds + 59L) / 60L).toInt().coerceAtLeast(1)
-                localRepo.recordFocusSession(
-                    FocusSessionEntity(
-                        label = finished.label.ifBlank { "Focus" },
-                        durationMinutes = completedMins,
-                        completedMinutes = completedMins,
-                        isPomodoro = finished.isPomodoro,
-                        completed = true,
-                    )
-                )
-                _focusState.update {
-                    it.copy(
-                        phase = FocusPhase.COMPLETED,
-                        completedFocusMinutes = completedMins,
-                    )
-                }
-            } else {
-                _focusState.value = FocusUiState(
-                    selectedDurationSeconds = finished.selectedDurationSeconds,
-                    isPomodoro = finished.isPomodoro,
-                    totalSeconds = finished.selectedDurationSeconds,
-                    remainingSeconds = finished.selectedDurationSeconds,
-                )
-                _statusMessage.value = "Break finished."
-            }
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val updated = FocusTimerController.resetSetup(ctx, now)
+            latestTimerSnapshot = updated
+            _focusState.value = updated.toFocusUiState(now)
         }
     }
 
     override fun onCleared() {
         super.onCleared()
-        focusTimerJob?.cancel()
         waitTimerJob?.cancel()
     }
 }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,7 +65,6 @@ import com.example.ui.theme.GatekeeperAiText
 import com.example.ui.theme.GatekeeperInputBorder
 import com.example.ui.theme.GatekeeperMutedText
 import com.example.ui.theme.GatekeeperSageBubble
-import com.example.ui.theme.ThresholdDeltaCoral
 import com.example.ui.theme.ThresholdGold
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -79,13 +81,16 @@ data class InsightsBarBucket(
     val key: String,
     val axisLabel: String,
     val fullLabel: String,
-    val minutes: Int,
+    val focusMinutes: Int,
+    val passMinutes: Int,
     val checkIns: Int,
     val passes: Int,
     val holds: Int,
     val sessions: Int,
     val isCurrent: Boolean,
-)
+) {
+    val minutes: Int get() = focusMinutes
+}
 
 private fun formatHoursMinutes(totalMinutes: Int): String = when {
     totalMinutes <= 0 -> "0m"
@@ -167,35 +172,38 @@ fun InsightsOverviewSection(
     onChangeRange: (InsightsRange) -> Unit,
     onStepPeriod: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    nowMs: Long = System.currentTimeMillis(),
 ) {
     val haptic = LocalHapticFeedback.current
-    val todayKey = remember { todayDateKey() }
+    val todayKey = remember(nowMs) { todayDateKey(nowMs) }
 
     val (buckets, rangeLabel, comparisonText, comparisonIsHigher) = remember(
         range,
         periodOffset,
         recentCheckIns,
         recentFocusSessions,
+        todayKey,
     ) {
-        buildInsightsData(range, periodOffset, recentCheckIns, recentFocusSessions)
+        buildInsightsData(range, periodOffset, recentCheckIns, recentFocusSessions, nowMs, todayKey)
     }
 
-    var selectedBarIdx by remember(range, periodOffset) {
+    var selectedBarIdx by rememberSaveable(range, periodOffset) {
         val currentIdx = buckets.indexOfLast { it.isCurrent }.takeIf { it >= 0 } ?: buckets.lastIndex
         mutableIntStateOf(currentIdx.coerceAtLeast(0))
     }
 
     val safeSelectedIdx = selectedBarIdx.coerceIn(0, (buckets.size - 1).coerceAtLeast(0))
     val selectedBucket = buckets.getOrNull(safeSelectedIdx)
-    val totalMinutes = buckets.sumOf { it.minutes }
+    val totalFocusMinutes = buckets.sumOf { it.focusMinutes }
+    val totalPassMinutes = buckets.sumOf { it.passMinutes }
     val totalCheckIns = buckets.sumOf { it.checkIns }
     val totalPasses = buckets.sumOf { it.passes }
     val totalHolds = buckets.sumOf { it.holds }
     val totalSessions = buckets.sumOf { it.sessions }
-    val maxBarMinutes = (buckets.maxOfOrNull { it.minutes } ?: 0).coerceAtLeast(30)
+    val maxBarMinutes = (buckets.maxOfOrNull { it.focusMinutes } ?: 0).coerceAtLeast(30)
 
     val (streakCount, activeWeekDays) = remember(recentCheckIns, recentFocusSessions, todayKey) {
-        computeStreak(recentCheckIns, recentFocusSessions)
+        computeStreak(recentCheckIns, recentFocusSessions, nowMs)
     }
 
     Column(
@@ -218,7 +226,7 @@ fun InsightsOverviewSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 AnimatedContent(
-                    targetState = formatHoursMinutes(totalMinutes),
+                    targetState = formatHoursMinutes(totalFocusMinutes),
                     transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
                     label = "insights_total",
                 ) { text ->
@@ -268,10 +276,18 @@ fun InsightsOverviewSection(
                 }
             }
 
+            if (totalPassMinutes > 0) {
+                Text(
+                    text = "Focus time \u00B7 ${formatHoursMinutes(totalPassMinutes)} in claimed passes",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ThresholdGold,
+                )
+            }
+
             Text(
                 text = comparisonText,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (comparisonIsHigher) ThresholdDeltaCoral else GatekeeperMutedText,
+                color = if (comparisonIsHigher) GatekeeperSageBubble else GatekeeperMutedText,
             )
 
             Spacer(modifier = Modifier.height(4.dp))
@@ -300,21 +316,33 @@ fun InsightsOverviewSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        val hasData = selectedBucket.focusMinutes > 0 || selectedBucket.passMinutes > 0 || selectedBucket.checkIns > 0
+                        val headerText = if (hasData) {
+                            buildString {
+                                append(selectedBucket.fullLabel)
+                                append(" \u00B7 ")
+                                append(formatHoursMinutes(selectedBucket.focusMinutes))
+                                append(" focus")
+                                if (selectedBucket.passMinutes > 0) {
+                                    append(" \u00B7 ")
+                                    append(formatHoursMinutes(selectedBucket.passMinutes))
+                                    append(" pass")
+                                }
+                            }
+                        } else {
+                            "Touch a bar to see the day"
+                        }
                         Text(
-                            text = if (selectedBucket.minutes > 0 || selectedBucket.checkIns > 0) {
-                                "${selectedBucket.fullLabel} \u00B7 ${formatHoursMinutes(selectedBucket.minutes)}"
-                            } else {
-                                "Touch a bar to see the day"
-                            },
+                            text = headerText,
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (selectedBucket.minutes > 0 || selectedBucket.checkIns > 0) {
+                            color = if (hasData) {
                                 GatekeeperAiText
                             } else {
                                 GatekeeperMutedText
                             },
                         )
                         Text(
-                            text = "mins",
+                            text = "focus mins",
                             style = MaterialTheme.typography.labelSmall,
                             color = GatekeeperMutedText.copy(alpha = 0.72f),
                         )
@@ -322,6 +350,7 @@ fun InsightsOverviewSection(
                 }
 
                 // Chart bars + faint horizontal gridlines
+                val needsScroll = buckets.size > 12
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -344,16 +373,19 @@ fun InsightsOverviewSection(
                     }
 
                     Row(
-                        modifier = Modifier.fillMaxWidth().fillMaxHeight(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight()
+                            .then(if (needsScroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+                        horizontalArrangement = if (needsScroll) Arrangement.spacedBy(8.dp) else Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.Bottom,
                     ) {
                         buckets.forEachIndexed { index, bucket ->
                             val isSelected = index == safeSelectedIdx
-                            val targetRatio = if (bucket.minutes <= 0) {
+                            val targetRatio = if (bucket.focusMinutes <= 0) {
                                 0.04f
                             } else {
-                                (bucket.minutes.toFloat() / maxBarMinutes.toFloat()).coerceIn(0.10f, 1f)
+                                (bucket.focusMinutes.toFloat() / maxBarMinutes.toFloat()).coerceIn(0.10f, 1f)
                             }
                             val animatedRatio by animateFloatAsState(
                                 targetValue = targetRatio,
@@ -362,9 +394,9 @@ fun InsightsOverviewSection(
                             )
                             val barColor by animateColorAsState(
                                 targetValue = when {
-                                    isSelected && (bucket.isCurrent || bucket.minutes > 0) -> ThresholdGold
+                                    isSelected && (bucket.isCurrent || bucket.focusMinutes > 0) -> ThresholdGold
                                     isSelected -> ThresholdGold.copy(alpha = 0.65f)
-                                    bucket.minutes > 0 -> GatekeeperSageBubble.copy(alpha = 0.90f)
+                                    bucket.focusMinutes > 0 -> GatekeeperSageBubble.copy(alpha = 0.90f)
                                     else -> GatekeeperSageBubble.copy(alpha = 0.16f)
                                 },
                                 animationSpec = tween(220),
@@ -373,7 +405,7 @@ fun InsightsOverviewSection(
 
                             Column(
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .then(if (needsScroll) Modifier.width(42.dp) else Modifier.weight(1f))
                                     .fillMaxHeight()
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable {
@@ -590,15 +622,16 @@ private fun buildInsightsData(
     offset: Int,
     checkIns: List<CheckInRecordEntity>,
     sessions: List<FocusSessionEntity>,
+    nowMs: Long,
+    todayKey: String,
 ): InsightsBundle {
     val calKeyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
     val shortDayFmt = SimpleDateFormat("EEE", Locale.US)
     val fullDayFmt = SimpleDateFormat("MMM d", Locale.US)
     val monthFmt = SimpleDateFormat("MMM", Locale.US)
+    val monthYearShortFmt = SimpleDateFormat("MMM yy", Locale.US)
     val monthYearFmt = SimpleDateFormat("MMMM yyyy", Locale.US)
     val yearFmt = SimpleDateFormat("yyyy", Locale.US)
-
-    val todayKey = todayDateKey()
 
     fun dayBucket(dateKey: String, axisLabel: String, fullLabel: String): InsightsBarBucket {
         val dayCheckIns = checkIns.filter { it.dateKey == dateKey }
@@ -609,7 +642,8 @@ private fun buildInsightsData(
             key = dateKey,
             axisLabel = axisLabel,
             fullLabel = fullLabel,
-            minutes = focusMins + passMins,
+            focusMinutes = focusMins,
+            passMinutes = passMins,
             checkIns = dayCheckIns.size,
             passes = dayCheckIns.count { it.decision == GatekeeperDecision.PASS.name },
             holds = dayCheckIns.count { it.decision == GatekeeperDecision.HOLD.name || it.decision == GatekeeperDecision.WAIT.name },
@@ -621,6 +655,7 @@ private fun buildInsightsData(
     return when (range) {
         InsightsRange.WEEK -> {
             val start = Calendar.getInstance().apply {
+                timeInMillis = nowMs
                 firstDayOfWeek = Calendar.MONDAY
                 set(Calendar.HOUR_OF_DAY, 0)
                 set(Calendar.MINUTE, 0)
@@ -641,18 +676,17 @@ private fun buildInsightsData(
                 )
             }
             val prevStart = (start.clone() as Calendar).apply { add(Calendar.WEEK_OF_YEAR, -1) }
-            val prevTotal = (0..6).sumOf { i ->
+            val prevFocusTotal = (0..6).sumOf { i ->
                 val key = calKeyFmt.format((prevStart.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, i) }.time)
-                sessions.filter { it.dateKey == key }.sumOf { it.completedMinutes } +
-                    checkIns.filter { it.dateKey == key && it.decision == GatekeeperDecision.PASS.name }.sumOf { it.passMinutes }
+                sessions.filter { it.dateKey == key }.sumOf { it.completedMinutes }
             }
-            val curTotal = buckets.sumOf { it.minutes }
-            val diffPerDay = (curTotal - prevTotal) / 7
+            val curFocusTotal = buckets.sumOf { it.focusMinutes }
+            val diffPerDay = (curFocusTotal - prevFocusTotal) / 7
             val cmp = when {
-                curTotal == 0 && prevTotal == 0 -> "Focus & pass time recorded locally"
-                diffPerDay > 0 -> "$diffPerDay min more per day than last week"
-                diffPerDay < 0 -> "${-diffPerDay} min less per day than last week"
-                else -> "Steady rhythm compared to last week"
+                curFocusTotal == 0 && prevFocusTotal == 0 -> "Focus time recorded locally"
+                diffPerDay > 0 -> "$diffPerDay min more focus per day than last week"
+                diffPerDay < 0 -> "${-diffPerDay} min less focus per day than last week"
+                else -> "Steady focus rhythm compared to last week"
             }
             InsightsBundle(
                 buckets = buckets,
@@ -664,6 +698,7 @@ private fun buildInsightsData(
 
         InsightsRange.MONTH -> {
             val targetMonth = Calendar.getInstance().apply {
+                timeInMillis = nowMs
                 set(Calendar.DAY_OF_MONTH, 1)
                 add(Calendar.MONTH, offset)
             }
@@ -679,7 +714,8 @@ private fun buildInsightsData(
                     key = "$prefix-w$w",
                     axisLabel = "W${w + 1}",
                     fullLabel = "${monthFmt.format(targetMonth.time)} $dStart\u2013$dEnd",
-                    minutes = ss.sumOf { it.completedMinutes } + ci.filter { it.decision == GatekeeperDecision.PASS.name }.sumOf { it.passMinutes },
+                    focusMinutes = ss.sumOf { it.completedMinutes },
+                    passMinutes = ci.filter { it.decision == GatekeeperDecision.PASS.name }.sumOf { it.passMinutes },
                     checkIns = ci.size,
                     passes = ci.count { it.decision == GatekeeperDecision.PASS.name },
                     holds = ci.count { it.decision == GatekeeperDecision.HOLD.name || it.decision == GatekeeperDecision.WAIT.name },
@@ -690,25 +726,33 @@ private fun buildInsightsData(
             InsightsBundle(
                 buckets = buckets,
                 rangeLabel = monthYearFmt.format(targetMonth.time),
-                comparisonText = "Monthly focus and check-in summary",
+                comparisonText = "Monthly focus summary",
                 comparisonIsHigher = false,
             )
         }
 
         InsightsRange.YEAR -> {
-            val targetYear = Calendar.getInstance().apply { add(Calendar.YEAR, offset) }
+            val targetYear = Calendar.getInstance().apply {
+                timeInMillis = nowMs
+                add(Calendar.YEAR, offset)
+            }
             val yr = targetYear.get(Calendar.YEAR)
             val curPrefix = todayKey.take(7)
             val buckets = (0..11).map { m ->
                 val prefix = "$yr-${(m + 1).toString().padStart(2, '0')}"
                 val ci = checkIns.filter { it.dateKey.startsWith(prefix) }
                 val ss = sessions.filter { it.dateKey.startsWith(prefix) }
-                val labelCal = Calendar.getInstance().apply { set(Calendar.MONTH, m) }
+                val labelCal = Calendar.getInstance().apply {
+                    timeInMillis = nowMs
+                    set(Calendar.DAY_OF_MONTH, 1)
+                    set(Calendar.MONTH, m)
+                }
                 InsightsBarBucket(
                     key = prefix,
                     axisLabel = monthFmt.format(labelCal.time).take(1),
                     fullLabel = "${monthFmt.format(labelCal.time)} $yr",
-                    minutes = ss.sumOf { it.completedMinutes } + ci.filter { it.decision == GatekeeperDecision.PASS.name }.sumOf { it.passMinutes },
+                    focusMinutes = ss.sumOf { it.completedMinutes },
+                    passMinutes = ci.filter { it.decision == GatekeeperDecision.PASS.name }.sumOf { it.passMinutes },
                     checkIns = ci.size,
                     passes = ci.count { it.decision == GatekeeperDecision.PASS.name },
                     holds = ci.count { it.decision == GatekeeperDecision.HOLD.name || it.decision == GatekeeperDecision.WAIT.name },
@@ -719,7 +763,7 @@ private fun buildInsightsData(
             InsightsBundle(
                 buckets = buckets,
                 rangeLabel = yearFmt.format(targetYear.time),
-                comparisonText = "Yearly focus and check-in summary",
+                comparisonText = "Yearly focus summary",
                 comparisonIsHigher = false,
             )
         }
@@ -730,16 +774,34 @@ private fun buildInsightsData(
                 .map { it.take(7) }
                 .distinct()
                 .sorted()
-                .takeLast(6)
                 .ifEmpty { listOf(todayKey.take(7)) }
+            val spansMultipleYears = allKeys.map { it.take(4) }.distinct().size > 1
             val buckets = allKeys.map { prefix ->
                 val ci = checkIns.filter { it.dateKey.startsWith(prefix) }
                 val ss = sessions.filter { it.dateKey.startsWith(prefix) }
+                val parsedYear = prefix.substring(0, 4).toIntOrNull()
+                val parsedMonth = prefix.substring(5, 7).toIntOrNull()?.minus(1)
+                val labelCal = if (parsedYear != null && parsedMonth != null && parsedMonth in 0..11) {
+                    Calendar.getInstance().apply {
+                        set(Calendar.YEAR, parsedYear)
+                        set(Calendar.MONTH, parsedMonth)
+                        set(Calendar.DAY_OF_MONTH, 1)
+                    }
+                } else {
+                    null
+                }
+                val axisLabel = when {
+                    labelCal == null -> prefix
+                    spansMultipleYears -> monthYearShortFmt.format(labelCal.time)
+                    else -> monthFmt.format(labelCal.time)
+                }
+                val fullLabel = if (labelCal != null) monthYearShortFmt.format(labelCal.time) else prefix
                 InsightsBarBucket(
                     key = prefix,
-                    axisLabel = prefix.takeLast(2),
-                    fullLabel = prefix,
-                    minutes = ss.sumOf { it.completedMinutes } + ci.filter { it.decision == GatekeeperDecision.PASS.name }.sumOf { it.passMinutes },
+                    axisLabel = axisLabel,
+                    fullLabel = fullLabel,
+                    focusMinutes = ss.sumOf { it.completedMinutes },
+                    passMinutes = ci.filter { it.decision == GatekeeperDecision.PASS.name }.sumOf { it.passMinutes },
                     checkIns = ci.size,
                     passes = ci.count { it.decision == GatekeeperDecision.PASS.name },
                     holds = ci.count { it.decision == GatekeeperDecision.HOLD.name || it.decision == GatekeeperDecision.WAIT.name },
@@ -760,15 +822,24 @@ private fun buildInsightsData(
 private fun computeStreak(
     checkIns: List<CheckInRecordEntity>,
     sessions: List<FocusSessionEntity>,
+    nowMs: Long,
 ): Pair<Int, List<Boolean>> {
     val activeDates = buildSet {
-        checkIns.forEach { add(it.dateKey) }
-        sessions.forEach { if (it.completedMinutes > 0) add(it.dateKey) }
+        checkIns.forEach {
+            if (it.decision == GatekeeperDecision.PASS.name) {
+                add(it.dateKey)
+            }
+        }
+        sessions.forEach {
+            if (it.completedMinutes > 0) {
+                add(it.dateKey)
+            }
+        }
     }
     val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
     var streak = 0
-    val probe = Calendar.getInstance()
+    val probe = Calendar.getInstance().apply { timeInMillis = nowMs }
     while (streak < 365) {
         val key = fmt.format(probe.time)
         if (key in activeDates) {
@@ -790,6 +861,7 @@ private fun computeStreak(
     }
 
     val weekStart = Calendar.getInstance().apply {
+        timeInMillis = nowMs
         firstDayOfWeek = Calendar.MONDAY
         val dow = get(Calendar.DAY_OF_WEEK)
         val diff = if (dow == Calendar.SUNDAY) -6 else Calendar.MONDAY - dow

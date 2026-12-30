@@ -45,6 +45,9 @@ class GatekeeperMonitorService : Service() {
     private var lastEventTimestampMs: Long = 0L
     private var lastLaunchAttemptPkg: String? = null
     private var lastLaunchAttemptMs: Long = 0L
+    private var cachedTodayUsageMap: Map<String, Int> = emptyMap()
+    private var cachedTodayUsageAtMs: Long = 0L
+    private var cachedTodayDateKey: String = ""
 
     override fun onCreate() {
         super.onCreate()
@@ -113,6 +116,7 @@ class GatekeeperMonitorService : Service() {
                         // immediately resets the dismiss transition and launch debounce so
                         // reopening a guarded app ALWAYS prompts Gatekeeper right away.
                         if (fgPkg != packageName && fgPkg != prevPkg) {
+                            cachedTodayUsageAtMs = 0L
                             if (fgPkg != dismissTransitionPackage) {
                                 dismissTransitionPackage = null
                                 dismissTransitionUntilMs = 0L
@@ -125,6 +129,9 @@ class GatekeeperMonitorService : Service() {
 
                         if (fgPkg != null && fgPkg != packageName) {
                             val prefs = prefsRepo.preferencesFlow.first()
+                            if (prefs.focusBlockActive && prefs.focusEndsAtMs <= now) {
+                                scope.launch { prefsRepo.clearExpiredFocusBlock(now) }
+                            }
 
                             // Check both persisted DataStore state AND live in-memory pass cache
                             // (eliminates any DataStore write latency right after claiming/clearing a pass).
@@ -165,15 +172,32 @@ class GatekeeperMonitorService : Service() {
                                             nowMs = now,
                                         )
                                     }
-                                val matchingGroups = localRepo.getEnabledLimitGroupsSnapshot()
+                                // B1: Inspect ALL limit groups (enabled + disabled) so a package governed by
+                                // a disabled limit group does NOT fall through to the guardedApp fallback.
+                                val allMatchingGroups = localRepo.getAllLimitGroupsSnapshot()
                                     .filter { fgPkg in it.packages() }
+                                val matchingGroups = allMatchingGroups.filter { it.isEnabled }
+                                val hasAnyGroupRule = allMatchingGroups.isNotEmpty()
 
                                 if (guardedApp != null || activeSchedule != null || matchingGroups.isNotEmpty()) {
                                     val isFocusBlock = prefs.isFocusBlockActive(now)
                                     val justExpiredPass = livePassExpiredForPkg || persistedPassExpiredForPkg
-                                    val todayUsageMap = UsageStatsHelper.queryTodayUsageMinutes(applicationContext)
+                                    val todayKey = todayDateKey(now)
+                                    val todayUsageMap = if (
+                                        cachedTodayUsageAtMs > 0L &&
+                                        cachedTodayDateKey == todayKey &&
+                                        (now - cachedTodayUsageAtMs) < USAGE_CACHE_TTL_MS
+                                    ) {
+                                        cachedTodayUsageMap
+                                    } else {
+                                        UsageStatsHelper.queryTodayUsageMinutes(applicationContext).also { fresh ->
+                                            cachedTodayUsageMap = fresh
+                                            cachedTodayUsageAtMs = now
+                                            cachedTodayDateKey = todayKey
+                                        }
+                                    }
                                     val deviceMinutes = todayUsageMap[fgPkg] ?: 0
-                                    val passMinutes = if (guardedApp != null && guardedApp.passDateKey == todayDateKey(now)) {
+                                    val passMinutes = if (guardedApp != null && guardedApp.passDateKey == todayKey) {
                                         guardedApp.passMinutesToday
                                     } else {
                                         0
@@ -213,7 +237,7 @@ class GatekeeperMonitorService : Service() {
                                                 }
                                             }
                                         }
-                                    } else if (guardedApp != null) {
+                                    } else if (!hasAnyGroupRule && guardedApp != null) {
                                         val limitMinutes = guardedApp.dailyLimitMinutes
                                         val limitReached = limitMinutes <= 0 || deviceMinutes >= limitMinutes
                                         if (limitReached) {
@@ -330,6 +354,8 @@ class GatekeeperMonitorService : Service() {
         private const val IDLE_POLL_INTERVAL_MS = 1_500L
         private const val LAUNCH_IN_FLIGHT_DEBOUNCE_MS = 1_200L
         private const val DISMISS_TRANSITION_MS = 1_500L
+        private const val MAX_SUPPRESS_DURATION_MS = 10_000L
+        private const val USAGE_CACHE_TTL_MS = 8_000L
         private const val TASK_REMOVED_RESTART_DELAY_MS = 1_000L
         private const val WATCHDOG_INTERVAL_MS = 5 * 60_000L
         const val ACTION_STOP = "com.example.action.STOP_GUARD"
@@ -394,7 +420,7 @@ class GatekeeperMonitorService : Service() {
 
         fun suppressTemporarily(packageName: String, durationMs: Long = DISMISS_TRANSITION_MS) {
             dismissTransitionPackage = packageName
-            dismissTransitionUntilMs = System.currentTimeMillis() + durationMs.coerceAtMost(DISMISS_TRANSITION_MS)
+            dismissTransitionUntilMs = System.currentTimeMillis() + durationMs.coerceIn(0L, MAX_SUPPRESS_DURATION_MS)
         }
 
         fun scheduleWatchdog(context: Context, delayMs: Long) {
@@ -437,14 +463,15 @@ class GatekeeperMonitorService : Service() {
             }
         }
 
-        fun start(context: Context) {
+        fun start(context: Context): Result<Unit> {
             val intent = Intent(context, GatekeeperMonitorService::class.java)
-            runCatching {
+            return runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(intent)
                 } else {
                     context.startService(intent)
                 }
+                Unit
             }.onFailure { e ->
                 Log.w(TAG, "Unable to start GatekeeperMonitorService directly", e)
             }

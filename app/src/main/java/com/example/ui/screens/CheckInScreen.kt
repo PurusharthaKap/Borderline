@@ -24,6 +24,7 @@ fun CheckInScreen(
     onOpenEmergencySheet: () -> Unit,
     onOpenWithPass: (GuardedAppEntity) -> Unit,
     onBack: () -> Unit,
+    nowMs: Long = System.currentTimeMillis(),
 ) {
     BackHandler { onBack() }
 
@@ -35,18 +36,24 @@ fun CheckInScreen(
             ?: availableApps.firstOrNull()
     }
 
-    val reasonLabel = remember(selectedApp, preferences.focusBlockActive, preferences.activePassPackage, preferences.activePassExpiresAtMs) {
-        val now = System.currentTimeMillis()
+    val reasonLabel = remember(
+        selectedApp,
+        preferences.focusBlockActive,
+        preferences.focusEndsAtMs,
+        preferences.activePassPackage,
+        preferences.activePassExpiresAtMs,
+        nowMs,
+    ) {
         if (selectedApp == null) {
             "Ask Gatekeeper"
         } else {
-            val remainingMins = if (preferences.isPassActiveFor(selectedApp.packageName, now)) {
-                (((preferences.activePassExpiresAtMs - now) + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+            val remainingMins = if (preferences.isPassActiveFor(selectedApp.packageName, nowMs)) {
+                (((preferences.activePassExpiresAtMs - nowMs) + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
             } else {
                 0
             }
             when {
-                preferences.isFocusBlockActive(now) -> "Focus session active"
+                preferences.isFocusBlockActive(nowMs) -> "Focus session active"
                 remainingMins > 0 -> "Pass active \u00B7 ${com.example.data.formatMinutesCompact(remainingMins)} left"
                 else -> "Permission required"
             }

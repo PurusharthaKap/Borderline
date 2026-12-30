@@ -108,10 +108,12 @@ fun LimitsScreen(
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
-    var showLimitSheet by remember { mutableStateOf(false) }
-    var editingLimit by remember { mutableStateOf<AppLimitGroupEntity?>(null) }
-    var showScheduleSheet by remember { mutableStateOf(false) }
-    var editingSchedule by remember { mutableStateOf<ScheduleEntity?>(null) }
+    var showLimitSheet by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var editingLimitId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Long?>(null) }
+    var showScheduleSheet by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var editingScheduleId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Long?>(null) }
+    val editingLimit = editingLimitId?.let { id -> limitGroups.firstOrNull { it.id == id } }
+    val editingSchedule = editingScheduleId?.let { id -> schedules.firstOrNull { it.id == id } }
 
     val appLookup = remember(apps, installedApps) {
         buildMap<String, InstalledAppInfo> {
@@ -169,7 +171,7 @@ fun LimitsScreen(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onRefreshInstalledApps()
-                                editingLimit = null
+                                editingLimitId = null
                                 showLimitSheet = true
                             },
                             shape = RoundedCornerShape(999.dp),
@@ -216,17 +218,24 @@ fun LimitsScreen(
                                         color = GatekeeperInputBorder,
                                     )
                                 } else {
-                                    limitGroups.forEachIndexed { index, group ->
+                                    val todayKey = remember(nowMs) { com.example.data.todayDateKey(nowMs) }
+                                    val passMinutesByPkg = remember(apps, todayKey) {
+                                        apps.associate { app ->
+                                            app.packageName to if (app.passDateKey == todayKey) app.passMinutesToday else 0
+                                        }
+                                    }
+                                    limitGroups.forEachIndexed { _, group ->
                                         LimitGroupRow(
                                             group = group,
                                             appLookup = appLookup,
                                             deviceUsageMinutes = deviceUsageMinutes,
+                                            passMinutesByPkg = passMinutesByPkg,
                                             preferences = preferences,
                                             nowMs = nowMs,
                                             onClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 onRefreshInstalledApps()
-                                                editingLimit = group
+                                                editingLimitId = group.id
                                                 showLimitSheet = true
                                             },
                                         )
@@ -244,7 +253,7 @@ fun LimitsScreen(
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onRefreshInstalledApps()
-                                        editingLimit = null
+                                        editingLimitId = null
                                         showLimitSheet = true
                                     },
                                 )
@@ -290,7 +299,7 @@ fun LimitsScreen(
                                             onClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 onRefreshInstalledApps()
-                                                editingSchedule = schedule
+                                                editingScheduleId = schedule.id
                                                 showScheduleSheet = true
                                             },
                                         )
@@ -308,7 +317,7 @@ fun LimitsScreen(
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onRefreshInstalledApps()
-                                        editingSchedule = null
+                                        editingScheduleId = null
                                         showScheduleSheet = true
                                     },
                                 )
@@ -327,17 +336,17 @@ fun LimitsScreen(
             installedApps = installedApps,
             onDismiss = {
                 showLimitSheet = false
-                editingLimit = null
+                editingLimitId = null
             },
             onSave = { id, label, selected, mins, isShared, daysMask, isEnabled ->
                 onSaveLimitGroup(id, label, selected, mins, isShared, daysMask, isEnabled)
                 showLimitSheet = false
-                editingLimit = null
+                editingLimitId = null
             },
             onDelete = { id ->
                 onDeleteLimitGroup(id)
                 showLimitSheet = false
-                editingLimit = null
+                editingLimitId = null
             },
             onOpenCheckIn = onOpenCheckIn,
         )
@@ -350,17 +359,17 @@ fun LimitsScreen(
             installedApps = installedApps,
             onDismiss = {
                 showScheduleSheet = false
-                editingSchedule = null
+                editingScheduleId = null
             },
             onSave = { id, name, startMins, endMins, daysMask, selected, isEnabled, templateKey ->
                 onSaveSchedule(id, name, startMins, endMins, daysMask, selected, isEnabled, templateKey)
                 showScheduleSheet = false
-                editingSchedule = null
+                editingScheduleId = null
             },
             onDelete = { id ->
                 onDeleteSchedule(id)
                 showScheduleSheet = false
-                editingSchedule = null
+                editingScheduleId = null
             },
         )
     }
@@ -403,6 +412,7 @@ private fun LimitGroupRow(
     group: AppLimitGroupEntity,
     appLookup: Map<String, InstalledAppInfo>,
     deviceUsageMinutes: Map<String, Int>,
+    passMinutesByPkg: Map<String, Int>,
     preferences: GatekeeperPreferences,
     nowMs: Long,
     onClick: () -> Unit,
@@ -423,15 +433,21 @@ private fun LimitGroupRow(
     val isSharedEffective = isMulti && group.isShared
     val limitMins = group.limitMinutes
     val anyPassActive = pkgs.any { preferences.isPassActiveFor(it, nowMs) }
+    val activeToday = DaysMask.includesToday(group.daysMask, nowMs)
 
-    val totalGroupUsed = pkgs.sumOf { deviceUsageMinutes[it] ?: 0 }
+    fun effectiveUsedFor(pkg: String): Int = maxOf(
+        deviceUsageMinutes[pkg] ?: 0,
+        passMinutesByPkg[pkg] ?: 0,
+    )
+
+    val totalGroupUsed = pkgs.sumOf { effectiveUsedFor(it) }
     val reachedCount = if (limitMins > 0) {
-        pkgs.count { (deviceUsageMinutes[it] ?: 0) >= limitMins }
+        pkgs.count { effectiveUsedFor(it) >= limitMins }
     } else {
         pkgs.size
     }
     val sharedReached = limitMins > 0 && totalGroupUsed >= limitMins
-    val singleRemaining = (limitMins - (pkgs.firstOrNull()?.let { deviceUsageMinutes[it] ?: 0 } ?: 0)).coerceAtLeast(0)
+    val singleRemaining = (limitMins - (pkgs.firstOrNull()?.let { effectiveUsedFor(it) } ?: 0)).coerceAtLeast(0)
     val sharedRemaining = (limitMins - totalGroupUsed).coerceAtLeast(0)
 
     val durationText = if (limitMins <= 0) "Always" else formatMinutesCompact(limitMins)
@@ -446,6 +462,10 @@ private fun LimitGroupRow(
     when {
         !group.isEnabled -> {
             statusText = "Paused"
+            statusColor = GatekeeperMutedText
+        }
+        !activeToday -> {
+            statusText = "Off today"
             statusColor = GatekeeperMutedText
         }
         anyPassActive -> {

@@ -61,7 +61,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,7 +105,7 @@ fun OnboardingScreen(
     onComplete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var step by remember { mutableStateOf(OnboardingStep.WELCOME) }
+    var step by rememberSaveable { mutableStateOf(OnboardingStep.WELCOME) }
 
     Box(
         modifier = modifier
@@ -515,8 +515,8 @@ private fun PermissionsSetupStep(
 
                 OnboardingPermissionRow(
                     icon = Icons.Outlined.Settings,
-                    title = "Autostart & background pop-up",
-                    subtitle = "Recommended on Xiaomi, Redmi, Oppo, Vivo & Samsung",
+                    title = "Optional · Autostart & background pop-up",
+                    subtitle = "Recommended extra step on Xiaomi, Redmi, Oppo, Vivo & Samsung",
                     granted = false,
                     actionLabel = "Open",
                     onClick = {
@@ -567,20 +567,22 @@ private fun PermissionsSetupStep(
                     )
                 }
 
-                TextButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onComplete()
-                    },
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("onboarding_skip_button"),
-                ) {
-                    Text(
-                        text = if (requiredReady) "Done" else "Skip for now",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = GatekeeperMutedText,
-                    )
+                if (!requiredReady) {
+                    TextButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onComplete()
+                        },
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("onboarding_skip_button"),
+                    ) {
+                        Text(
+                            text = "Skip for now",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = GatekeeperMutedText,
+                        )
+                    }
                 }
             }
         }

@@ -162,7 +162,7 @@ fun GatekeeperChatExperience(
     onSelectApp: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    var showingGate by remember(showInitialGate) { mutableStateOf(showInitialGate) }
+    var showingGate by androidx.compose.runtime.saveable.rememberSaveable(showInitialGate) { mutableStateOf(showInitialGate) }
 
     AnimatedContent(
         targetState = showingGate,
@@ -228,7 +228,7 @@ private fun GatekeeperConversationSurface(
     onSelectApp: ((String) -> Unit)?,
 ) {
     val haptic = LocalHapticFeedback.current
-    var draft by remember { mutableStateOf("") }
+    var draft by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
 
     // Identify the latest PASS ticket so older negotiated tickets gently dim.
@@ -850,17 +850,6 @@ private fun SereneHoldCard(
     appName: String,
     onGoBack: () -> Unit,
 ) {
-    var remainingSeconds by remember { mutableIntStateOf(300) }
-    LaunchedEffect(Unit) {
-        while (remainingSeconds > 0) {
-            delay(1_000L)
-            remainingSeconds -= 1
-        }
-    }
-    val mins = remainingSeconds / 60
-    val secs = remainingSeconds % 60
-    val countdownLabel = "$mins:${secs.toString().padStart(2, '0')}"
-
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = GatekeeperHoldCardBg,
@@ -939,12 +928,11 @@ private fun SereneHoldCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = countdownLabel,
-                    style = MaterialTheme.typography.headlineSmall.copy(
+                    text = "Closed for now",
+                    style = MaterialTheme.typography.titleMedium.copy(
                         fontFamily = FrauncesFontFamily,
                         fontWeight = FontWeight.Normal,
-                        fontSize = 26.sp,
-                        fontFeatureSettings = "tnum",
+                        fontSize = 18.sp,
                     ),
                     color = GatekeeperTicketInk,
                 )

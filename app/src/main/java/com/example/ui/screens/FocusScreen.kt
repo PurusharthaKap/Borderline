@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -39,6 +43,12 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WbTwilight
 import androidx.compose.material3.Button
@@ -54,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,10 +83,14 @@ import androidx.compose.ui.unit.sp
 import com.example.data.FocusSkyMode
 import com.example.data.GuardedAppEntity
 import com.example.data.formatClock
+import com.example.data.formatMinutesCompact
+import com.example.data.formatSecondsCompact
 import com.example.ui.FocusPhase
 import com.example.ui.FocusUiState
 import com.example.ui.components.AnimatedDayCycleLandscape
 import com.example.ui.components.CircularMultiTurnDial
+import com.example.ui.components.FocusLabelSheet
+import com.example.ui.components.PomodoroSettingsSheet
 import com.example.ui.components.SkySettingsSheet
 import com.example.ui.components.TimePickerWheelSheet
 import com.example.ui.components.TwoStepStopConfirmDialog
@@ -105,20 +120,43 @@ fun FocusScreen(
     onOpenApps: () -> Unit,
     onOpenGatekeeperSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    hasNotificationPermission: Boolean = true,
+    onPause: () -> Unit = {},
+    onResume: () -> Unit = {},
+    onSkipBreak: () -> Unit = {},
+    onStartNextRound: () -> Unit = {},
+    onDismissCompleted: () -> Unit = onReset,
+    onUpdatePomodoroConfig: (workSeconds: Long, shortBreakSeconds: Long, longBreakSeconds: Long, roundsBeforeLongBreak: Int, autoAdvance: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onUpdateLabel: (String) -> Unit = {},
+    onNotificationPermissionResult: () -> Unit = {},
 ) {
     val haptic = LocalHapticFeedback.current
 
     val isRunning = focusState.phase == FocusPhase.RUNNING || focusState.phase == FocusPhase.BREAK_RUNNING
+    val isBreakRunning = focusState.phase == FocusPhase.BREAK_RUNNING
+    val isPaused = focusState.phase == FocusPhase.PAUSED
+    val isActiveSession = isRunning || isPaused
     val isSetup = focusState.phase == FocusPhase.SETUP
     val isCompleted = focusState.phase == FocusPhase.COMPLETED
+    val isBreakActive = isBreakRunning || (isPaused && focusState.pausedFromBreak)
 
-    var showTimePickerSheet by remember { mutableStateOf(false) }
-    var showSkySettingsSheet by remember { mutableStateOf(false) }
+    var showTimePickerSheet by rememberSaveable { mutableStateOf(false) }
+    var showSkySettingsSheet by rememberSaveable { mutableStateOf(false) }
+    var showPomodoroSettingsSheet by rememberSaveable { mutableStateOf(false) }
+    var showLabelSheet by rememberSaveable { mutableStateOf(false) }
     var isDialDragging by remember { mutableStateOf(false) }
-    var stopConfirmStep by remember { mutableIntStateOf(0) }
+    var stopConfirmStep by rememberSaveable { mutableIntStateOf(0) }
+    var dismissedNotificationBanner by rememberSaveable { mutableStateOf(false) }
+    var askedNotificationOnStart by rememberSaveable { mutableStateOf(false) }
 
-    // Pressing system back while running routes through the same two-step stop confirmation
-    BackHandler(enabled = isRunning) {
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        onNotificationPermissionResult()
+    }
+
+    // Pressing system back while running/paused routes through the two-step stop/skip confirmation
+    BackHandler(enabled = isActiveSession) {
         stopConfirmStep = 1
     }
 
@@ -204,7 +242,8 @@ fun FocusScreen(
         else -> focusState.remainingSeconds
     }
     val clockText = when {
-        isCompleted -> "${focusState.completedFocusMinutes}m"
+        isCompleted && focusState.completedBreak -> formatSecondsCompact(focusState.totalSeconds)
+        isCompleted -> formatMinutesCompact(focusState.completedFocusMinutes.coerceAtLeast(1))
         else -> formatClock(displaySeconds)
     }
     val clockFontSize = when {
@@ -213,20 +252,21 @@ fun FocusScreen(
         else -> 66.sp
     }
 
-    val setupSubtitle = remember(focusState.isPomodoro, focusState.selectedDurationSeconds) {
-        val label = if (focusState.isPomodoro) "Pomodoro" else "Regular"
-        val hrs = focusState.selectedDurationSeconds / 3600L
-        val mins = (focusState.selectedDurationSeconds % 3600L) / 60L
-        val secs = focusState.selectedDurationSeconds % 60L
-        val span = when {
-            hrs > 0 && mins > 0 -> "${hrs}h ${mins}m"
-            hrs > 0 -> "${hrs}h"
-            mins > 0 && secs > 0 -> "${mins}m ${secs}s"
-            mins > 0 -> "${mins}m"
-            secs > 0 -> "${secs}s"
-            else -> "0m"
+    val setupSubtitle = remember(
+        focusState.isPomodoro,
+        focusState.selectedDurationSeconds,
+        focusState.pomodoroShortBreakSeconds,
+        focusState.pomodoroLongBreakSeconds,
+        focusState.pomodoroRoundsBeforeLongBreak,
+    ) {
+        val span = formatSecondsCompact(focusState.selectedDurationSeconds)
+        if (focusState.isPomodoro) {
+            val shortM = (focusState.pomodoroShortBreakSeconds / 60L).coerceAtLeast(1L)
+            val longM = (focusState.pomodoroLongBreakSeconds / 60L).coerceAtLeast(1L)
+            "Pomodoro \u00B7 $span \u00B7 ${shortM}m/${longM}m \u00B7 ${focusState.pomodoroRoundsBeforeLongBreak}r"
+        } else {
+            "Regular \u00B7 $span"
         }
-        "$label \u00B7 $span"
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -247,9 +287,9 @@ fun FocusScreen(
                 .widthIn(max = 600.dp)
                 .align(Alignment.Center),
         ) {
-            // Top bar: smoothly fades & lifts away completely while timer is running
+            // Top bar: smoothly fades & lifts away completely while timer is running, paused, or completed
             AnimatedVisibility(
-                visible = !isRunning && !isCompleted,
+                visible = isSetup,
                 enter = fadeIn(tween(420)) + slideInVertically(tween(420)) { -it / 2 },
                 exit = fadeOut(tween(360)) + slideOutVertically(tween(360)) { -it / 2 },
                 modifier = Modifier.align(Alignment.TopCenter),
@@ -339,7 +379,7 @@ fun FocusScreen(
             // Centerpiece: Multi-turn 0–24h Circular Dial wrapping tappable editorial serif digits
             CircularMultiTurnDial(
                 durationSeconds = focusState.selectedDurationSeconds,
-                isRunning = isRunning,
+                isRunning = isActiveSession,
                 isCompleted = isCompleted,
                 runningProgress = animatedProgress,
                 inkColor = primaryInk,
@@ -355,6 +395,33 @@ fun FocusScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    // Subtle, legible phase pill while running, break-running, or paused
+                    AnimatedVisibility(
+                        visible = isActiveSession,
+                        enter = fadeIn(tween(260)),
+                        exit = fadeOut(tween(200)),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isDarkSky) Color(0x661B2620) else Color.White.copy(alpha = 0.28f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isDarkSky) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.42f),
+                            ),
+                            modifier = Modifier.testTag("focus_phase_pill"),
+                        ) {
+                            Text(
+                                text = focusState.phaseLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    letterSpacing = 0.4.sp,
+                                ),
+                                color = primaryInk,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(20.dp))
@@ -405,15 +472,20 @@ fun FocusScreen(
                         }
                     }
 
-                    // Setup hint / completion label fades away cleanly while running so ONLY the timer remains
+                    val activeSessionLabel = focusState.label.takeIf {
+                        isActiveSession && it.isNotBlank() && !it.equals(focusState.phaseLabel, ignoreCase = true)
+                    }
                     AnimatedVisibility(
-                        visible = isSetup || isCompleted,
+                        visible = isSetup || isCompleted || activeSessionLabel != null || isPaused,
                         enter = fadeIn(tween(260)),
                         exit = fadeOut(tween(260)),
                     ) {
                         Text(
                             text = when {
+                                isCompleted && focusState.completedBreak -> "Break complete"
                                 isCompleted -> "Session complete"
+                                isPaused -> if (activeSessionLabel != null) "Paused \u00B7 $activeSessionLabel" else "Paused"
+                                activeSessionLabel != null -> activeSessionLabel
                                 isDialDragging -> {
                                     val hrs = focusState.selectedDurationSeconds / 3600L
                                     if (hrs > 0) "loop ${hrs.coerceAtMost(24)} of 24" else "drag ring to adjust"
@@ -425,6 +497,7 @@ fun FocusScreen(
                                 letterSpacing = 0.25.sp,
                             ),
                             color = secondaryInk.copy(alpha = 0.85f),
+                            maxLines = 1,
                         )
                     }
                 }
@@ -439,8 +512,135 @@ fun FocusScreen(
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    // Non-blocking notification permission banner on Android 13+ when denied
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission && !dismissedNotificationBanner) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("focus_notification_banner"),
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (isDarkSky) Color(0x991F2B23) else Color.Black.copy(alpha = 0.28f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = Color(0xFFE8F1E7),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Enable alerts for timer completion",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color(0xFFF3F6F1),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        },
+                                )
+                                IconButton(
+                                    onClick = { dismissedNotificationBanner = true },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Dismiss notification banner",
+                                        tint = Color(0xFFF3F6F1).copy(alpha = 0.7f),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Optional Focus label chip + Pomodoro settings chip
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showLabelSheet = true
+                            },
+                            modifier = Modifier
+                                .height(38.dp)
+                                .testTag("focus_label_chip"),
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isDarkSky) Color(0x551F2B23) else Color.White.copy(alpha = 0.18f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isDarkSky) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.30f),
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Tag,
+                                    contentDescription = null,
+                                    tint = Color(0xFFF3F6F1).copy(alpha = 0.85f),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = focusState.label.ifBlank { "Add label" },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color(0xFFF3F6F1),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
+                        if (focusState.isPomodoro) {
+                            Surface(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showPomodoroSettingsSheet = true
+                                },
+                                modifier = Modifier
+                                    .height(38.dp)
+                                    .testTag("focus_pomodoro_settings_button"),
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isDarkSky) Color(0x551F2B23) else Color.White.copy(alpha = 0.18f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isDarkSky) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.30f),
+                                ),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Settings,
+                                        contentDescription = "Pomodoro settings",
+                                        tint = Color(0xFFF3F6F1).copy(alpha = 0.85f),
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = "${focusState.pomodoroShortBreakSeconds / 60}m / ${focusState.pomodoroLongBreakSeconds / 60}m \u00B7 ${focusState.pomodoroRoundsBeforeLongBreak}r",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color(0xFFF3F6F1),
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -494,6 +694,10 @@ fun FocusScreen(
                     Button(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission && !askedNotificationOnStart) {
+                                askedNotificationOnStart = true
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
                             onStart()
                         },
                         enabled = canStart,
@@ -519,37 +723,179 @@ fun FocusScreen(
                 }
             }
 
-            // Pure Distraction-Free Running State: ONLY a single quiet Stop pill remains
+            // Running Controls: Pause + Stop (or Skip break during BREAK_RUNNING)
             AnimatedVisibility(
                 visible = isRunning,
-                enter = fadeIn(tween(480, delayMillis = 120)) + slideInVertically(tween(480, delayMillis = 120)) { it / 2 },
-                exit = fadeOut(tween(260)) + slideOutVertically(tween(260)) { it / 2 },
+                enter = fadeIn(tween(420, delayMillis = 100)) + slideInVertically(tween(420, delayMillis = 100)) { it / 2 },
+                exit = fadeOut(tween(240)) + slideOutVertically(tween(240)) { it / 2 },
                 modifier = Modifier.align(Alignment.BottomCenter),
             ) {
-                Surface(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        stopConfirmStep = 1
-                    },
-                    modifier = Modifier
-                        .height(50.dp)
-                        .testTag("focus_stop_button"),
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (isDarkSky) Color(0x881F2B23) else Color.Black.copy(alpha = 0.36f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 36.dp),
-                        contentAlignment = Alignment.Center,
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPause()
+                        },
+                        modifier = Modifier
+                            .height(50.dp)
+                            .testTag("focus_pause_button"),
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isDarkSky) Color(0x881F2B23) else Color.Black.copy(alpha = 0.36f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                     ) {
-                        Text(
-                            text = "Stop",
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontWeight = FontWeight.Medium,
-                                letterSpacing = 0.3.sp,
-                            ),
-                            color = Color(0xFFF3F6F1),
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Pause,
+                                contentDescription = null,
+                                tint = Color(0xFFF3F6F1),
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Pause",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    letterSpacing = 0.3.sp,
+                                ),
+                                color = Color(0xFFF3F6F1),
+                            )
+                        }
+                    }
+
+                    if (isBreakRunning) {
+                        Surface(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSkipBreak()
+                            },
+                            modifier = Modifier
+                                .height(50.dp)
+                                .testTag("focus_skip_break_button"),
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isDarkSky) Color(0x551F2B23) else Color.Black.copy(alpha = 0.24f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 24.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Skip break",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        letterSpacing = 0.3.sp,
+                                    ),
+                                    color = Color(0xFFF3F6F1),
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                stopConfirmStep = 1
+                            },
+                            modifier = Modifier
+                                .height(50.dp)
+                                .testTag("focus_stop_button"),
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isDarkSky) Color(0x551F2B23) else Color.Black.copy(alpha = 0.24f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 28.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Stop",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        letterSpacing = 0.3.sp,
+                                    ),
+                                    color = Color(0xFFF3F6F1),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Paused Controls: Resume + Stop (or Skip break)
+            AnimatedVisibility(
+                visible = isPaused,
+                enter = fadeIn(tween(300)) + slideInVertically(tween(300)) { it / 2 },
+                exit = fadeOut(tween(220)) + slideOutVertically(tween(220)) { it / 2 },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onResume()
+                        },
+                        modifier = Modifier
+                            .height(52.dp)
+                            .testTag("focus_resume_button"),
+                        shape = RoundedCornerShape(999.dp),
+                        color = actionPillBg.copy(alpha = 0.94f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 26.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PlayArrow,
+                                contentDescription = null,
+                                tint = Color(0xFFF3F6F1),
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Resume",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.3.sp,
+                                ),
+                                color = Color(0xFFF3F6F1),
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (focusState.pausedFromBreak) onSkipBreak() else stopConfirmStep = 1
+                        },
+                        modifier = Modifier
+                            .height(52.dp)
+                            .testTag(if (focusState.pausedFromBreak) "focus_skip_break_button" else "focus_stop_button"),
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isDarkSky) Color(0x551F2B23) else Color.Black.copy(alpha = 0.24f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (focusState.pausedFromBreak) "Skip break" else "Stop",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    letterSpacing = 0.3.sp,
+                                ),
+                                color = Color(0xFFF3F6F1),
+                            )
+                        }
                     }
                 }
             }
@@ -565,24 +911,45 @@ fun FocusScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (focusState.isPomodoro) {
-                        Button(
-                            onClick = onStartBreak,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(52.dp)
-                                .testTag("focus_start_break_button"),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = actionPillBg,
-                                contentColor = Color(0xFFF3F6F1),
-                            ),
-                            shape = RoundedCornerShape(999.dp),
-                        ) {
-                            Text("Start 5m break")
+                    when {
+                        focusState.completedBreak -> {
+                            Button(
+                                onClick = onStartNextRound,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(52.dp)
+                                    .testTag("focus_start_next_round_button"),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = actionPillBg,
+                                    contentColor = Color(0xFFF3F6F1),
+                                ),
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Text("Start next focus")
+                            }
+                        }
+                        focusState.isPomodoro -> {
+                            val nextBreakLong = focusState.isLongBreak || focusState.pendingLongBreak ||
+                                (focusState.pomodoroRound.coerceAtLeast(1) % focusState.pomodoroRoundsBeforeLongBreak.coerceAtLeast(1) == 0)
+                            val breakLabel = if (nextBreakLong) "Start long break" else "Start short break"
+                            Button(
+                                onClick = onStartBreak,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(52.dp)
+                                    .testTag("focus_start_break_button"),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = actionPillBg,
+                                    contentColor = Color(0xFFF3F6F1),
+                                ),
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Text(breakLabel)
+                            }
                         }
                     }
                     OutlinedButton(
-                        onClick = onReset,
+                        onClick = onDismissCompleted,
                         modifier = Modifier
                             .weight(1f)
                             .height(52.dp)
@@ -615,13 +982,34 @@ fun FocusScreen(
         )
     }
 
-    if (stopConfirmStep > 0 && isRunning) {
+    if (showPomodoroSettingsSheet) {
+        PomodoroSettingsSheet(
+            initialWorkSeconds = focusState.pomodoroWorkSeconds,
+            initialShortBreakSeconds = focusState.pomodoroShortBreakSeconds,
+            initialLongBreakSeconds = focusState.pomodoroLongBreakSeconds,
+            initialRoundsBeforeLongBreak = focusState.pomodoroRoundsBeforeLongBreak,
+            initialAutoAdvance = focusState.autoAdvancePomodoro,
+            onSave = onUpdatePomodoroConfig,
+            onDismiss = { showPomodoroSettingsSheet = false },
+        )
+    }
+
+    if (showLabelSheet) {
+        FocusLabelSheet(
+            initialLabel = focusState.label,
+            onSave = onUpdateLabel,
+            onDismiss = { showLabelSheet = false },
+        )
+    }
+
+    if (stopConfirmStep > 0 && isActiveSession) {
         TwoStepStopConfirmDialog(
             step = stopConfirmStep,
+            isBreak = isBreakActive,
             onAdvanceStep = { stopConfirmStep = 2 },
             onConfirmStop = {
                 stopConfirmStep = 0
-                onEndEarly()
+                if (isBreakActive) onSkipBreak() else onEndEarly()
             },
             onDismiss = { stopConfirmStep = 0 },
         )

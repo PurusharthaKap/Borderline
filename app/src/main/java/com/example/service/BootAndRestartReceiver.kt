@@ -22,7 +22,7 @@ class BootAndRestartReceiver : BroadcastReceiver() {
         val allowed = action == Intent.ACTION_BOOT_COMPLETED ||
             action == Intent.ACTION_MY_PACKAGE_REPLACED ||
             action == ACTION_QUICKBOOT_POWERON ||
-            action == ACTION_RESTART_GUARD
+            (action == ACTION_RESTART_GUARD && isInternalRestartIntent(context, intent))
         if (!allowed) return
 
         val pendingResult = goAsync()
@@ -39,12 +39,23 @@ class BootAndRestartReceiver : BroadcastReceiver() {
                         Log.w(TAG, "Unable to restart guard service from $action", e)
                     }
                 }
+                // Reconcile any active or expired Focus/Pomodoro timer across reboot/update
+                runCatching {
+                    FocusTimerController.reconcile(appCtx, postNotification = true)
+                }.onFailure { e ->
+                    Log.w(TAG, "Unable to reconcile focus timer from $action", e)
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Error handling broadcast $action", e)
             } finally {
                 pendingResult.finish()
             }
         }
+    }
+
+    private fun isInternalRestartIntent(context: Context, intent: Intent): Boolean {
+        val targetPackage = context.packageName
+        return intent.`package` == targetPackage || intent.component?.packageName == targetPackage
     }
 
     companion object {
