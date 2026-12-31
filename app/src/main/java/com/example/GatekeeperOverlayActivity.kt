@@ -28,9 +28,12 @@ import com.example.data.UsageStatsHelper
 import com.example.data.configureAppCheck
 import com.example.data.todayDateKey
 import com.example.service.GatekeeperMonitorService
+import androidx.compose.runtime.LaunchedEffect
 import com.example.ui.components.EmergencyPassSheet
 import com.example.ui.components.GatekeeperChatExperience
 import com.example.ui.components.GatekeeperChatItem
+import com.example.ui.components.toChatItem
+import com.example.ui.components.toDailyEntity
 import com.example.ui.theme.ThresholdTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -61,9 +64,29 @@ class GatekeeperOverlayViewModel : ViewModel() {
     val uiState: StateFlow<GatekeeperOverlayUiState> = _uiState.asStateFlow()
 
     private var waitJob: Job? = null
+    private var loadedPackageDateKey: String? = null
 
     fun setShowEmergency(show: Boolean) {
         _uiState.update { it.copy(showEmergency = show) }
+    }
+
+    fun loadTodayHistory(packageName: String, localRepo: ThresholdLocalRepository) {
+        if (packageName.isBlank()) return
+        val key = "$packageName|${todayDateKey()}"
+        if (loadedPackageDateKey == key) return
+        loadedPackageDateKey = key
+        viewModelScope.launch {
+            val saved = localRepo.getDailyChatMessages(packageName, todayDateKey())
+            if (saved.isNotEmpty()) {
+                _uiState.update { state ->
+                    if (state.messages.isEmpty()) {
+                        state.copy(messages = saved.map { it.toChatItem() })
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
     }
 
     fun sendMessage(
@@ -93,13 +116,17 @@ class GatekeeperOverlayViewModel : ViewModel() {
             }
         }
 
+        val dateKey = todayDateKey()
+        val userItem = GatekeeperChatItem.UserMessage(
+            id = UUID.randomUUID().toString(),
+            text = trimmed,
+        )
+        val userTimestamp = System.currentTimeMillis()
+
         waitJob?.cancel()
         _uiState.update { state ->
             state.copy(
-                messages = state.messages + GatekeeperChatItem.UserMessage(
-                    id = UUID.randomUUID().toString(),
-                    text = trimmed,
-                ),
+                messages = state.messages + userItem,
                 isThinking = true,
                 activeWaitSeconds = 0,
                 waitRemaining = 0,
@@ -107,6 +134,7 @@ class GatekeeperOverlayViewModel : ViewModel() {
         }
 
         viewModelScope.launch {
+            localRepo.saveChatMessage(userItem.toDailyEntity(packageName, dateKey, userTimestamp))
             try {
                 val appRecord = localRepo.findApp(packageName)
                 val usedMins: Int? = if (prefs.shareAppLimitContext && appRecord != null) {
@@ -164,6 +192,7 @@ class GatekeeperOverlayViewModel : ViewModel() {
                     waitSeconds = aiResult.waitSeconds,
                     alternativeSuggestion = aiResult.alternativeSuggestion,
                 )
+                localRepo.saveChatMessage(aiMessage.toDailyEntity(packageName, dateKey, System.currentTimeMillis()))
                 _uiState.update { state ->
                     state.copy(
                         messages = state.messages + aiMessage,
@@ -239,25 +268,22 @@ class GatekeeperOverlayViewModel : ViewModel() {
         )
     }
 
-    fun markLatestPassClaimed(expiresAtMs: Long) {
+    fun markLatestPassClaimed(expiresAtMs: Long): String? {
+        val latestPassId = _uiState.value.messages.lastOrNull {
+            it is GatekeeperChatItem.AiMessage && it.decision == GatekeeperDecision.PASS && it.passMinutes > 0
+        }?.id ?: return null
         _uiState.update { state ->
-            val latestPassId = state.messages.lastOrNull {
-                it is GatekeeperChatItem.AiMessage && it.decision == GatekeeperDecision.PASS && it.passMinutes > 0
-            }?.id
-            if (latestPassId == null) {
-                state
-            } else {
-                state.copy(
-                    messages = state.messages.map { item ->
-                        if (item is GatekeeperChatItem.AiMessage && item.id == latestPassId) {
-                            item.copy(isClaimed = true, claimedExpiresAtMs = expiresAtMs)
-                        } else {
-                            item
-                        }
+            state.copy(
+                messages = state.messages.map { item ->
+                    if (item is GatekeeperChatItem.AiMessage && item.id == latestPassId) {
+                        item.copy(isClaimed = true, claimedExpiresAtMs = expiresAtMs)
+                    } else {
+                        item
                     }
-                )
-            }
+                }
+            )
         }
+        return latestPassId
     }
 
     private fun startWaitCountdown(seconds: Int) {
@@ -389,13 +415,20 @@ private fun OverlayScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
+    LaunchedEffect(packageName) {
+        viewModel.loadTodayHistory(packageName, localRepo)
+    }
+
     val claimPass: (Int) -> Unit = { minutes ->
         val expires = System.currentTimeMillis() + minutes * 60_000L
         GatekeeperMonitorService.onPassGranted(packageName, expires)
-        viewModel.markLatestPassClaimed(expires)
+        val claimedId = viewModel.markLatestPassClaimed(expires)
         persistScope.launch {
             prefsRepo.activateAppPass(packageName, appName, minutes, expires)
             localRepo.claimPassMinutes(packageName, minutes)
+            if (claimedId != null) {
+                localRepo.markChatMessageClaimed(claimedId, expires)
+            }
         }
     }
 
@@ -458,6 +491,15 @@ private fun OverlayScreen(
                     )
                 )
                 localRepo.claimPassMinutes(packageName, 5)
+                val postWaitMsg = GatekeeperChatItem.AiMessage(
+                    id = UUID.randomUUID().toString(),
+                    text = "Pause finished. Granted 5 minutes.",
+                    decision = GatekeeperDecision.PASS,
+                    passMinutes = 5,
+                    isClaimed = true,
+                    claimedExpiresAtMs = expires,
+                )
+                localRepo.saveChatMessage(postWaitMsg.toDailyEntity(packageName, todayDateKey(), System.currentTimeMillis()))
             }
             onAllowEnter()
         },

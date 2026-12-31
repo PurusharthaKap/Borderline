@@ -56,8 +56,7 @@ import com.example.ui.theme.ThresholdMonogramBg
 import com.example.ui.theme.ThresholdMonogramText
 
 /**
- * Iconic compact Borderline monogram mark matching the launcher icon:
- * tall brushed gold vertical border bar paired with balanced sage/ivory B loops.
+ * Minimalistic Borderline emblem: a warm sunrise rising above calm sea horizon lines.
  */
 @Composable
 fun ThresholdSplitLogo(
@@ -69,51 +68,88 @@ fun ThresholdSplitLogo(
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val barWidth = w * 0.11f
-        val barHeight = h * 0.80f
-        val topY = (h - barHeight) / 2f
-        val strokeW = w * 0.105f
-        val barX = w * 0.19f
-        val gap = w * 0.08f
-        val loopsLeft = barX + barWidth + gap
-        val loopRight = w * 0.81f
-        val midY = h / 2f
+        val cx = w * 0.50f
+        val horizonY = h * 0.58f
+        val sunRadius = minOf(w, h) * 0.24f
+        val strokeThin = minOf(w, h) * 0.048f
 
-        // Tall brushed gold vertical border line
-        drawRect(
-            color = leftFill,
-            topLeft = Offset(barX, topY),
-            size = Size(barWidth, barHeight),
+        // Subtle warm glow behind the rising sun
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    leftFill.copy(alpha = 0.26f),
+                    leftFill.copy(alpha = 0.05f),
+                    Color.Transparent,
+                ),
+                center = Offset(cx, horizonY - sunRadius * 0.15f),
+                radius = sunRadius * 2.1f,
+            ),
+            radius = sunRadius * 2.1f,
+            center = Offset(cx, horizonY - sunRadius * 0.15f),
         )
 
-        // Clean symmetrical double-loop "B" silhouette
-        val path = androidx.compose.ui.graphics.Path().apply {
-            val upperEnd = loopsLeft + (loopRight - loopsLeft) * 0.56f
+        // Minimalist half-sun dome rising above the horizon
+        drawArc(
+            brush = Brush.verticalGradient(
+                colors = listOf(leftFill, leftFill.copy(alpha = 0.78f)),
+                startY = horizonY - sunRadius,
+                endY = horizonY,
+            ),
+            startAngle = 180f,
+            sweepAngle = 180f,
+            useCenter = true,
+            topLeft = Offset(cx - sunRadius, horizonY - sunRadius),
+            size = Size(sunRadius * 2f, sunRadius * 2f),
+        )
 
-            // Top loop
-            moveTo(loopsLeft, topY + strokeW / 2f)
-            lineTo(upperEnd, topY + strokeW / 2f)
-            cubicTo(
-                loopRight, topY + strokeW / 2f,
-                loopRight, midY,
-                upperEnd, midY,
+        // Five delicate radiating sun rays
+        val rayInner = sunRadius * 1.28f
+        val rayOuter = sunRadius * 1.56f
+        val rayAnglesDeg = listOf(-150.0, -120.0, -90.0, -60.0, -30.0)
+        rayAnglesDeg.forEachIndexed { idx, deg ->
+            val rad = Math.toRadians(deg)
+            val cosA = kotlin.math.cos(rad).toFloat()
+            val sinA = kotlin.math.sin(rad).toFloat()
+            val outer = if (idx == 2) rayOuter * 1.07f else rayOuter
+            drawLine(
+                color = leftFill.copy(alpha = 0.90f),
+                start = Offset(cx + cosA * rayInner, horizonY + sinA * rayInner),
+                end = Offset(cx + cosA * outer, horizonY + sinA * outer),
+                strokeWidth = strokeThin * 0.85f,
+                cap = StrokeCap.Round,
             )
-            lineTo(loopsLeft, midY)
-
-            // Bottom loop
-            moveTo(loopsLeft, midY)
-            lineTo(upperEnd + w * 0.02f, midY)
-            cubicTo(
-                loopRight + w * 0.02f, midY,
-                loopRight + w * 0.02f, topY + barHeight - strokeW / 2f,
-                upperEnd + w * 0.02f, topY + barHeight - strokeW / 2f,
-            )
-            lineTo(loopsLeft, topY + barHeight - strokeW / 2f)
         }
-        drawPath(
-            path = path,
-            color = rightStroke,
-            style = Stroke(width = strokeW, cap = StrokeCap.Butt),
+
+        // Crisp sea horizon line
+        drawLine(
+            color = rightStroke.copy(alpha = 0.92f),
+            start = Offset(w * 0.12f, horizonY),
+            end = Offset(w * 0.88f, horizonY),
+            strokeWidth = strokeThin,
+            cap = StrokeCap.Round,
+        )
+
+        // Calm sea shimmer / reflection waves tapering below the horizon
+        drawLine(
+            color = leftFill.copy(alpha = 0.68f),
+            start = Offset(w * 0.24f, h * 0.69f),
+            end = Offset(w * 0.76f, h * 0.69f),
+            strokeWidth = strokeThin * 0.82f,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = rightStroke.copy(alpha = 0.45f),
+            start = Offset(w * 0.32f, h * 0.79f),
+            end = Offset(w * 0.68f, h * 0.79f),
+            strokeWidth = strokeThin * 0.72f,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = leftFill.copy(alpha = 0.40f),
+            start = Offset(w * 0.41f, h * 0.88f),
+            end = Offset(w * 0.59f, h * 0.88f),
+            strokeWidth = strokeThin * 0.64f,
+            cap = StrokeCap.Round,
         )
     }
 }

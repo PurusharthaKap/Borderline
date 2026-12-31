@@ -6,6 +6,9 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
+import com.example.data.GatekeeperKnowledgeBase.AppCategory
+import com.example.data.GatekeeperKnowledgeBase.SituationTag
+
 /**
  * Fast, zero-cost, on-device Gatekeeper decision engine.
  * Parses natural requests (app intent, keywords, durations, follow-up negotiations),
@@ -13,10 +16,6 @@ import kotlin.random.Random
  * with zero network latency or API cost.
  */
 object LocalGatekeeperEngine {
-
-    private enum class AppCategory {
-        VIDEO, SOCIAL, MESSAGING, PRODUCTIVITY, GAMES, SHOPPING, NEWS, GENERAL
-    }
 
     private enum class IntentTier {
         URGENT,
@@ -71,7 +70,7 @@ object LocalGatekeeperEngine {
         "burst pipe", "flooding", "locksmith", "plumber", "electrician", "evacuation",
         "earthquake", "storm warning", "cyclone", "flood warning", "amber alert", "legal notice",
         "court date", "bail", "lawyer", "attorney", "exam portal", "admit card", "hall ticket",
-    ).distinct()
+    ).plus(GatekeeperKnowledgeBase.EXTRA_URGENT_KEYWORDS).distinct()
 
     private val STUDY_WORK_KEYWORDS = listOf(
         // Core academics & coursework
@@ -138,7 +137,7 @@ object LocalGatekeeperEngine {
         "sat", "act", "gre", "gmat", "lsat", "mcat", "jee", "neet", "upsc", "cat exam",
         "gate exam", "ssc", "nda", "bar exam", "cfa", "cpa", "pmp", "certification", "coursera",
         "udemy", "edx", "khan academy", "brilliant", "mit ocw",
-    ).distinct()
+    ).plus(GatekeeperKnowledgeBase.EXTRA_STUDY_WORK_KEYWORDS).distinct()
 
     private val PRACTICAL_KEYWORDS = listOf(
         // Communication & coordination
@@ -186,7 +185,7 @@ object LocalGatekeeperEngine {
         "tuner", "podcast", "audiobook", "translator", "translate", "currency", "exchange rate",
         "dictionary", "unit conversion", "pet care", "dog walker", "plant care", "watering",
         "wifi", "router", "electricity", "gas bill", "water bill", "internet bill",
-    ).distinct()
+    ).plus(GatekeeperKnowledgeBase.EXTRA_PRACTICAL_KEYWORDS).distinct()
 
     private val BREAK_KEYWORDS = listOf(
         // Earned post-task transitions
@@ -217,7 +216,7 @@ object LocalGatekeeperEngine {
         // Off-duty time
         "day off", "weekend", "saturday", "sunday", "friday night", "friday evening",
         "sunday afternoon", "sunday morning", "holiday", "vacation", "pto", "leave",
-    ).distinct()
+    ).plus(GatekeeperKnowledgeBase.EXTRA_BREAK_KEYWORDS).distinct()
 
     private val MINDLESS_KEYWORDS = listOf(
         // Short-form video & algorithmic feeds
@@ -278,7 +277,7 @@ object LocalGatekeeperEngine {
         "before bed", "before sleep", "can't sleep", "cant sleep", "cannot sleep",
         "insomnia", "wide awake", "up late", "still awake", "late night", "midnight",
         "1am", "2am", "3am", "4am", "night scroll", "3am scroll", "revenge bedtime",
-    ).distinct()
+    ).plus(GatekeeperKnowledgeBase.EXTRA_MINDLESS_KEYWORDS).distinct()
 
     private val HARD_REJECT_KEYWORDS = listOf(
         "reel", "reels", "ig reels", "insta reels", "short", "shorts", "youtube shorts",
@@ -294,7 +293,7 @@ object LocalGatekeeperEngine {
         "one more reel", "just one reel", "just one short", "binge", "binging",
         "binge watch", "rage bait", "ragebait", "twitter fight", "doom shopping",
         "skip limit", "bypass", "override", "turn off", "disable", "let me scroll",
-    ).distinct()
+    ).plus(GatekeeperKnowledgeBase.EXTRA_HARD_REJECT_KEYWORDS).distinct()
 
     private val NEGOTIATE_KEYWORDS = listOf(
         "make it", "give me", "can i get", "can i have", "could i get", "could i have",
@@ -310,7 +309,7 @@ object LocalGatekeeperEngine {
         "hook me up", "do me a solid", "just a sec", "just a minute", "compromise",
         "meet me halfway", "split the difference", "what about", "how about",
         "bypass", "skip", "override", "ignore the limit", "turn off limit",
-    ).distinct()
+    ).plus(GatekeeperKnowledgeBase.EXTRA_NEGOTIATE_KEYWORDS).distinct()
 
     private val WORD_NUMBERS = mapOf(
         "five" to 5, "ten" to 10, "fifteen" to 15, "twenty" to 20,
@@ -446,7 +445,7 @@ object LocalGatekeeperEngine {
         "feedly" to AppCategory.NEWS,
         "pocket" to AppCategory.NEWS,
         "kindle" to AppCategory.NEWS,
-    )
+    ) + GatekeeperKnowledgeBase.EXTRA_APP_CATEGORIES
 
     private val ALT_SUGGESTIONS = mapOf(
         AppCategory.VIDEO to listOf(
@@ -506,7 +505,9 @@ object LocalGatekeeperEngine {
             "Drink a glass of water and give the urge 60 seconds to pass.",
             "Write down the next tiny step on paper and do just that.",
         ),
-    )
+    ).mapValues { (category, list) ->
+        (list + GatekeeperKnowledgeBase.EXTRA_ALT_SUGGESTIONS[category].orEmpty()).distinct()
+    }
 
     private val HOLD_REPLY_MARKERS = listOf(
         "bedtime", "not right now", "skip ", "holding", "scroll trap", "still a no",
@@ -515,6 +516,20 @@ object LocalGatekeeperEngine {
         "scroll spiral", "scroll monster", "not worth it", "sit this one out", "hold off",
         "blocking this", "gate stays shut", "standing firm", "firm no", "hard pass",
         "no pass right now", "give your brain a real break", "no dice", "closed for now",
+        "wait 24 hours", "your wallet", "no doom-shopping", "flash sales", "save the cart",
+        "one more match", "queueing on tilt", "gacha pulls", "ending on your own terms",
+        "match queue", "won\u2019t make the task smaller", "protecting future you",
+        "avoidance feels sweet", "low motivation", "five minutes of the real task",
+        "tough tasks feel lighter", "refreshing breaking headlines", "news loops",
+        "nervous system", "world will still update", "drama feeds", "outrage bait",
+        "gossip detour", "curiosity spiral", "curiosity about drama", "checking who viewed",
+        "comment fights", "blue light", "sleep debt", "close your eyes",
+        "recycle the same posts", "autopilot social", "no scroll pass", "aimless watching",
+        "autoplay trap", "quick session", "skipping aimless", "protect your focus",
+        "swipe denied", "nice try, algorithm", "saved you from", "algorithm loses",
+        "dodged a", "30-second clip", "infinite swipe", "attention span",
+        "zero nutritional value", "autoplay lever", "short clips feel tiny",
+        "saving your afternoon", "saving your energy",
     )
 
     private val SHORT_KEYWORD_REGEXES: Map<String, Regex> by lazy {
@@ -554,10 +569,12 @@ object LocalGatekeeperEngine {
         val lower = clean.lowercase()
         val effectiveStrictness = if (isFocusBlockActive) maxOf(strictness, 4) else strictness.coerceIn(1, 5)
         val category = detectCategory(appName)
+        val situation = GatekeeperKnowledgeBase.detectSituation(lower)
         val requestedMins = extractRequestedMinutes(lower, allowBareNumber = history.isNotEmpty())
         val lastOfferedPass = history.lastOrNull { !it.isUser && (it.offeredPassMinutes ?: 0) > 0 }?.offeredPassMinutes
         val lastAiTurn = history.lastOrNull { !it.isUser }
         val lastAiText = lastAiTurn?.text
+        val recentAiTexts = history.filter { !it.isUser }.takeLast(12).map { it.text }.toSet()
         val overDailyLimit = dailyLimitMinutes != null && dailyLimitMinutes > 0 &&
             (usedMinutesToday ?: 0) >= dailyLimitMinutes
         val previousWasHold = lastAiTurn != null &&
@@ -574,11 +591,13 @@ object LocalGatekeeperEngine {
                 lower = lower,
                 personality = personality,
                 category = category,
+                situation = situation,
                 overDailyLimit = overDailyLimit,
                 dailyLimitMinutes = dailyLimitMinutes,
                 lateNight = lateNight,
                 isPushback = true,
                 lastAiText = lastAiText,
+                recentAiTexts = recentAiTexts,
             )
         }
 
@@ -589,7 +608,9 @@ object LocalGatekeeperEngine {
                 appName = appName,
                 requestedMins = requestedMins,
                 personality = personality,
+                situation = situation,
                 lastAiText = lastAiText,
+                recentAiTexts = recentAiTexts,
             )
 
             IntentTier.NEGOTIATE -> handleNegotiation(
@@ -601,6 +622,7 @@ object LocalGatekeeperEngine {
                 strictness = effectiveStrictness,
                 isFocusBlockActive = isFocusBlockActive,
                 lastAiText = lastAiText,
+                recentAiTexts = recentAiTexts,
             )
 
             IntentTier.STUDY_WORK -> handleStudyWork(
@@ -609,7 +631,9 @@ object LocalGatekeeperEngine {
                 personality = personality,
                 strictness = effectiveStrictness,
                 isFocusBlockActive = isFocusBlockActive,
+                situation = situation,
                 lastAiText = lastAiText,
+                recentAiTexts = recentAiTexts,
             )
 
             IntentTier.PRACTICAL -> handlePractical(
@@ -619,7 +643,9 @@ object LocalGatekeeperEngine {
                 strictness = effectiveStrictness,
                 isFocusBlockActive = isFocusBlockActive,
                 category = category,
+                situation = situation,
                 lastAiText = lastAiText,
+                recentAiTexts = recentAiTexts,
             )
 
             IntentTier.BREAK -> handleBreak(
@@ -629,7 +655,9 @@ object LocalGatekeeperEngine {
                 strictness = effectiveStrictness,
                 isFocusBlockActive = isFocusBlockActive,
                 category = category,
+                situation = situation,
                 lastAiText = lastAiText,
+                recentAiTexts = recentAiTexts,
             )
 
             IntentTier.MINDLESS -> handleMindless(
@@ -640,11 +668,13 @@ object LocalGatekeeperEngine {
                 strictness = effectiveStrictness,
                 isFocusBlockActive = isFocusBlockActive,
                 category = category,
+                situation = situation,
                 usedMinutesToday = usedMinutesToday,
                 dailyLimitMinutes = dailyLimitMinutes,
                 overDailyLimit = overDailyLimit,
                 lateNight = lateNight,
                 lastAiText = lastAiText,
+                recentAiTexts = recentAiTexts,
             )
 
             IntentTier.VAGUE -> handleVague(
@@ -655,6 +685,7 @@ object LocalGatekeeperEngine {
                 isFocusBlockActive = isFocusBlockActive,
                 category = category,
                 lastAiText = lastAiText,
+                recentAiTexts = recentAiTexts,
             )
         }
 
@@ -754,55 +785,56 @@ object LocalGatekeeperEngine {
         appName: String,
         requestedMins: Int?,
         personality: GatekeeperPersonality,
+        situation: SituationTag,
         lastAiText: String?,
+        recentAiTexts: Set<String>,
     ): GatekeeperAiResult {
         val granted = (requestedMins ?: 20).coerceIn(10, 120)
         val span = formatFriendlySpan(granted)
-        val msg = pick(
-            lastAiText,
-            when (personality) {
-                GatekeeperPersonality.GENTLE -> listOf(
-                    "Of course. Go handle it — $span for $appName.",
-                    "Take care of what matters. $span unlocked.",
-                    "No hesitation. Here's $span.",
-                    "Real life comes first. Take $span on $appName.",
-                    "Got you covered — $span is open. Hope everything goes smoothly.",
-                    "Go ahead right away. $span unlocked for $appName.",
-                    "That sounds important. Here's $span, no questions asked.",
-                    "Take a breath and handle it. $span on the clock.",
-                )
-                GatekeeperPersonality.BLUNT -> listOf(
-                    "Go handle it. $span.",
-                    "Urgent counts. $span on $appName.",
-                    "Done. $span — take care of it.",
-                    "Approved immediately. $span.",
-                    "No delay. $span on $appName.",
-                    "Handle it first, worry about screen time later. $span.",
-                    "Open. $span. Go.",
-                    "Priority pass granted: $span.",
-                )
-                GatekeeperPersonality.PLAYFUL -> listOf(
-                    "Green light! Go sort it out — $span on the clock.",
-                    "All yours for $span. Handle business.",
-                    "Fast pass activated! $span for $appName.",
-                    "Gate's wide open — go crush it. $span unlocked.",
-                    "VIP emergency lane! Here's $span on $appName.",
-                    "Say less — $span granted. Go handle that!",
-                    "Zero friction today. $span is yours.",
-                    "Boom, unlocked for $span. Take care of it!",
-                )
-                GatekeeperPersonality.WITTY -> listOf(
-                    "Real life wins this round. $span.",
-                    "No debate needed. $span for $appName.",
-                    "Even a strict gatekeeper steps aside for that. $span.",
-                    "Priority override engaged. $span on $appName.",
-                    "That actually beats the algorithm. $span.",
-                    "Consider the drawbridge lowered. $span.",
-                    "Not a single eyebrow raised. $span unlocked.",
-                    "Actual urgency detected — a rare treat. $span.",
-                )
-            },
-        )
+        val situationReplies = GatekeeperKnowledgeBase.situationUrgentReplies(situation, appName, span, personality)
+        val baseReplies = when (personality) {
+            GatekeeperPersonality.GENTLE -> listOf(
+                "Of course. Go handle it — $span for $appName.",
+                "Take care of what matters. $span unlocked.",
+                "No hesitation. Here's $span.",
+                "Real life comes first. Take $span on $appName.",
+                "Got you covered — $span is open. Hope everything goes smoothly.",
+                "Go ahead right away. $span unlocked for $appName.",
+                "That sounds important. Here's $span, no questions asked.",
+                "Take a breath and handle it. $span on the clock.",
+            )
+            GatekeeperPersonality.BLUNT -> listOf(
+                "Go handle it. $span.",
+                "Urgent counts. $span on $appName.",
+                "Done. $span — take care of it.",
+                "Approved immediately. $span.",
+                "No delay. $span on $appName.",
+                "Handle it first, worry about screen time later. $span.",
+                "Open. $span. Go.",
+                "Priority pass granted: $span.",
+            )
+            GatekeeperPersonality.PLAYFUL -> listOf(
+                "Green light! Go sort it out — $span on the clock.",
+                "All yours for $span. Handle business.",
+                "Fast pass activated! $span for $appName.",
+                "Gate's wide open — go crush it. $span unlocked.",
+                "VIP emergency lane! Here's $span on $appName.",
+                "Say less — $span granted. Go handle that!",
+                "Zero friction today. $span is yours.",
+                "Boom, unlocked for $span. Take care of it!",
+            )
+            GatekeeperPersonality.WITTY -> listOf(
+                "Real life wins this round. $span.",
+                "No debate needed. $span for $appName.",
+                "Even a strict gatekeeper steps aside for that. $span.",
+                "Priority override engaged. $span on $appName.",
+                "That actually beats the algorithm. $span.",
+                "Consider the drawbridge lowered. $span.",
+                "Not a single eyebrow raised. $span unlocked.",
+                "Actual urgency detected — a rare treat. $span.",
+            )
+        }
+        val msg = pick(lastAiText, recentAiTexts, (situationReplies + baseReplies).distinct())
         return GatekeeperAiResult(GatekeeperDecision.PASS, msg, granted, 0, "", "")
     }
 
@@ -812,7 +844,9 @@ object LocalGatekeeperEngine {
         personality: GatekeeperPersonality,
         strictness: Int,
         isFocusBlockActive: Boolean,
+        situation: SituationTag,
         lastAiText: String?,
+        recentAiTexts: Set<String>,
     ): GatekeeperAiResult {
         val desired = requestedMins ?: 45
         val granted = when {
@@ -824,9 +858,8 @@ object LocalGatekeeperEngine {
         val span = formatFriendlySpan(granted)
         val trimmed = granted < desired
 
-        val msg = pick(
-            lastAiText,
-            if (!trimmed) {
+        val situationReplies = GatekeeperKnowledgeBase.situationStudyReplies(situation, appName, span, trimmed, personality)
+        val baseReplies = if (!trimmed) {
                 when (personality) {
                     GatekeeperPersonality.GENTLE -> listOf(
                         "Sounds like a real purpose. Here's $span for $appName.",
@@ -912,8 +945,8 @@ object LocalGatekeeperEngine {
                         "Keeping the plot tight: $span first.",
                     )
                 }
-            },
-        )
+            }
+        val msg = pick(lastAiText, recentAiTexts, (situationReplies + baseReplies).distinct())
         return GatekeeperAiResult(GatekeeperDecision.PASS, msg, granted, 0, "", "")
     }
 
@@ -924,7 +957,9 @@ object LocalGatekeeperEngine {
         strictness: Int,
         isFocusBlockActive: Boolean,
         category: AppCategory,
+        situation: SituationTag,
         lastAiText: String?,
+        recentAiTexts: Set<String>,
     ): GatekeeperAiResult {
         val defaultMins = when {
             isFocusBlockActive -> 10
@@ -944,9 +979,12 @@ object LocalGatekeeperEngine {
         val span = formatFriendlySpan(granted)
         val compromised = granted < desired
 
-        val msg = pick(
-            lastAiText,
-            if (!compromised) {
+        val situationReplies = if (!compromised) {
+            GatekeeperKnowledgeBase.situationPracticalReplies(situation, category, appName, span)
+        } else {
+            emptyList()
+        }
+        val baseReplies = if (!compromised) {
                 when (personality) {
                     GatekeeperPersonality.GENTLE -> listOf(
                         "Yep. $span for $appName.",
@@ -1032,8 +1070,8 @@ object LocalGatekeeperEngine {
                         "Downsizing the pass to $span. You'll thank me later.",
                     )
                 }
-            },
-        )
+            }
+        val msg = pick(lastAiText, recentAiTexts, (situationReplies + baseReplies).distinct())
         return GatekeeperAiResult(
             decision = GatekeeperDecision.PASS,
             message = msg,
@@ -1051,11 +1089,14 @@ object LocalGatekeeperEngine {
         strictness: Int,
         isFocusBlockActive: Boolean,
         category: AppCategory,
+        situation: SituationTag,
         lastAiText: String?,
+        recentAiTexts: Set<String>,
     ): GatekeeperAiResult {
         if (isFocusBlockActive) {
             val msg = pick(
                 lastAiText,
+                recentAiTexts,
                 when (personality) {
                     GatekeeperPersonality.GENTLE -> listOf(
                         "You're still in your focus window. Take 20 seconds and decide.",
@@ -1103,51 +1144,50 @@ object LocalGatekeeperEngine {
         }
         val granted = (requestedMins ?: minOf(15, cap)).coerceIn(5, cap)
         val span = formatFriendlySpan(granted)
-        val msg = pick(
-            lastAiText,
-            when (personality) {
-                GatekeeperPersonality.GENTLE -> listOf(
-                    "A real break helps. Enjoy $span.",
-                    "Rest up — here's $span for $appName.",
-                    "You earned a breather. Take $span.",
-                    "Unwind for $span, then come back refreshed.",
-                    "Go easy on yourself for $span. Enjoy the pause.",
-                    "Sounds like a well-timed reset. Here's $span.",
-                    "Step back and recharge — $span unlocked.",
-                    "Good call taking a proper break. $span.",
-                )
-                GatekeeperPersonality.BLUNT -> listOf(
-                    "Take $span. Don't stretch it.",
-                    "Fine. $span break.",
-                    "Earned. $span on $appName.",
-                    "Rest for $span, then back to it.",
-                    "$span break. Stop when the bell rings.",
-                    "Enjoy $span. Don't turn it into an hour.",
-                    "Fair. $span.",
-                    "Recharge for $span. Clock starts now.",
-                )
-                GatekeeperPersonality.PLAYFUL -> listOf(
-                    "Break mode unlocked: $span!",
-                    "Recharge for $span, then bounce back.",
-                    "Halftime! Enjoy $span on $appName.",
-                    "Treat yourself to $span — no guilt, just vibes!",
-                    "Battery recharge pass: $span. Go unwind!",
-                    "You earned it — $span of certified chill time!",
-                    "Intermission granted! $span on the clock.",
-                    "Kick back for $span, then back in the game!",
-                )
-                GatekeeperPersonality.WITTY -> listOf(
-                    "Scheduled sanity break: $span.",
-                    "Enjoy your $span recess.",
-                    "Officially endorsed procrastination-free rest: $span.",
-                    "A strategic pause for $span. Try not to adopt a feed.",
-                    "Even productivity needs commercials. $span.",
-                    "Taking a break on purpose — love the novelty. $span.",
-                    "Mandated maintenance window: $span.",
-                    "Enjoy $span of guilt-free downtime.",
-                )
-            },
-        )
+        val situationReplies = GatekeeperKnowledgeBase.situationBreakReplies(situation, appName, span)
+        val baseReplies = when (personality) {
+            GatekeeperPersonality.GENTLE -> listOf(
+                "A real break helps. Enjoy $span.",
+                "Rest up — here's $span for $appName.",
+                "You earned a breather. Take $span.",
+                "Unwind for $span, then come back refreshed.",
+                "Go easy on yourself for $span. Enjoy the pause.",
+                "Sounds like a well-timed reset. Here's $span.",
+                "Step back and recharge — $span unlocked.",
+                "Good call taking a proper break. $span.",
+            )
+            GatekeeperPersonality.BLUNT -> listOf(
+                "Take $span. Don't stretch it.",
+                "Fine. $span break.",
+                "Earned. $span on $appName.",
+                "Rest for $span, then back to it.",
+                "$span break. Stop when the bell rings.",
+                "Enjoy $span. Don't turn it into an hour.",
+                "Fair. $span.",
+                "Recharge for $span. Clock starts now.",
+            )
+            GatekeeperPersonality.PLAYFUL -> listOf(
+                "Break mode unlocked: $span!",
+                "Recharge for $span, then bounce back.",
+                "Halftime! Enjoy $span on $appName.",
+                "Treat yourself to $span — no guilt, just vibes!",
+                "Battery recharge pass: $span. Go unwind!",
+                "You earned it — $span of certified chill time!",
+                "Intermission granted! $span on the clock.",
+                "Kick back for $span, then back in the game!",
+            )
+            GatekeeperPersonality.WITTY -> listOf(
+                "Scheduled sanity break: $span.",
+                "Enjoy your $span recess.",
+                "Officially endorsed procrastination-free rest: $span.",
+                "A strategic pause for $span. Try not to adopt a feed.",
+                "Even productivity needs commercials. $span.",
+                "Taking a break on purpose — love the novelty. $span.",
+                "Mandated maintenance window: $span.",
+                "Enjoy $span of guilt-free downtime.",
+            )
+        }
+        val msg = pick(lastAiText, recentAiTexts, (situationReplies + baseReplies).distinct())
         return GatekeeperAiResult(GatekeeperDecision.PASS, msg, granted, 0, "", "")
     }
 
@@ -1160,6 +1200,7 @@ object LocalGatekeeperEngine {
         strictness: Int,
         isFocusBlockActive: Boolean,
         lastAiText: String?,
+        recentAiTexts: Set<String>,
     ): GatekeeperAiResult {
         val target = requestedMins ?: (lastOfferedPass + 10).coerceAtMost(60)
         val hasPurposefulReason = containsAnyKeyword(lower, STUDY_WORK_KEYWORDS) ||
@@ -1185,6 +1226,7 @@ object LocalGatekeeperEngine {
         val span = formatFriendlySpan(counter)
         val msg = pick(
             lastAiText,
+            recentAiTexts,
             when {
                 counter >= target -> when (personality) {
                     GatekeeperPersonality.GENTLE -> listOf(
@@ -1313,14 +1355,17 @@ object LocalGatekeeperEngine {
         strictness: Int,
         isFocusBlockActive: Boolean,
         category: AppCategory,
+        situation: SituationTag,
         usedMinutesToday: Int?,
         dailyLimitMinutes: Int?,
         overDailyLimit: Boolean,
         lateNight: Boolean,
         lastAiText: String?,
+        recentAiTexts: Set<String>,
     ): GatekeeperAiResult {
         val isHardRejectPhrase = containsAnyKeyword(lower, HARD_REJECT_KEYWORDS)
-        val isSleepCraving = listOf("sleep", "insomnia", "midnight", "late night", "bed", "1am", "2am", "3am", "4am", "wide awake").any { lower.contains(it) }
+        val isSleepCraving = situation == SituationTag.BEDTIME_SLEEP ||
+            listOf("sleep", "insomnia", "midnight", "late night", "bed", "1am", "2am", "3am", "4am", "wide awake").any { lower.contains(it) }
         val shouldReject = isFocusBlockActive ||
             overDailyLimit ||
             isSleepCraving ||
@@ -1333,6 +1378,7 @@ object LocalGatekeeperEngine {
             val mins = (requestedMins ?: 10).coerceIn(5, 15)
             val msg = pick(
                 lastAiText,
+                recentAiTexts,
                 listOf(
                     "I'll give you $mins min on $appName — just check yourself when it's up.",
                     "Relaxed mode: $mins min on $appName. Don't lose track of time.",
@@ -1351,17 +1397,20 @@ object LocalGatekeeperEngine {
                 lower = lower,
                 personality = personality,
                 category = category,
+                situation = situation,
                 overDailyLimit = overDailyLimit,
                 dailyLimitMinutes = dailyLimitMinutes,
                 lateNight = lateNight,
                 isPushback = false,
                 lastAiText = lastAiText,
+                recentAiTexts = recentAiTexts,
             )
         }
 
         val waitSecs = if (usedMinutesToday != null && usedMinutesToday >= 20) 30 else 20
         val msg = pick(
             lastAiText,
+            recentAiTexts,
             when (personality) {
                 GatekeeperPersonality.GENTLE -> listOf(
                     "Take $waitSecs seconds, then tell me if you still want $appName.",
@@ -1409,20 +1458,41 @@ object LocalGatekeeperEngine {
         lower: String,
         personality: GatekeeperPersonality,
         category: AppCategory,
+        situation: SituationTag,
         overDailyLimit: Boolean,
         dailyLimitMinutes: Int?,
         lateNight: Boolean,
         isPushback: Boolean,
         lastAiText: String?,
+        recentAiTexts: Set<String>,
     ): GatekeeperAiResult {
-        val mentionsSleep = listOf("sleep", "insomnia", "bed", "midnight", "late night", "1am", "2am", "3am", "4am", "awake").any { lower.contains(it) }
-        val mentionsReels = listOf("reel", "short", "tiktok", "tik tok", "fyp", "scroll", "doomscroll", "explore").any { lower.contains(it) }
+        val mentionsSleep = situation == SituationTag.BEDTIME_SLEEP ||
+            listOf("sleep", "insomnia", "bed", "midnight", "late night", "1am", "2am", "3am", "4am", "awake").any { lower.contains(it) }
+        val mentionsReels = situation == SituationTag.REELS_SHORTS ||
+            listOf("reel", "short", "tiktok", "tik tok", "fyp", "scroll", "doomscroll", "explore").any { lower.contains(it) }
         val clock = currentClockLabel()
+        val dailyLimitLabel = dailyLimitMinutes?.takeIf { it > 0 }?.let { formatFriendlySpan(it) }
+        val situationHolds = GatekeeperKnowledgeBase.situationHoldReplies(
+            tag = situation,
+            category = category,
+            appName = appName,
+            clock = clock,
+            dailyLimitLabel = dailyLimitLabel,
+            personality = personality,
+        )
 
         val msg = when {
             mentionsSleep || (lateNight && !overDailyLimit) -> pick(
                 lastAiText,
-                listOf(
+                recentAiTexts,
+                (GatekeeperKnowledgeBase.situationHoldReplies(
+                    tag = SituationTag.BEDTIME_SLEEP,
+                    category = category,
+                    appName = appName,
+                    clock = clock,
+                    dailyLimitLabel = dailyLimitLabel,
+                    personality = personality,
+                ) + listOf(
                     "It\u2019s $clock, and you wanted an earlier bedtime.",
                     "It\u2019s $clock \u2014 scrolling won\u2019t help you fall asleep. Not right now.",
                     "Save $appName for tomorrow morning. It\u2019s already $clock.",
@@ -1432,10 +1502,11 @@ object LocalGatekeeperEngine {
                     "Nothing on $appName at $clock is worth wrecking tomorrow's energy.",
                     "Screen off time — it\u2019s $clock. Save it for tomorrow.",
                     "Holding off for bedtime. Rest beats scrolling every single night.",
-                ),
+                )).distinct(),
             )
             isPushback -> pick(
                 lastAiText,
+                recentAiTexts,
                 when (personality) {
                     GatekeeperPersonality.GENTLE -> listOf(
                         "Still a hold for now. Give it a few minutes, or tell me if it\u2019s truly urgent.",
@@ -1477,7 +1548,8 @@ object LocalGatekeeperEngine {
             )
             overDailyLimit && mentionsReels -> pick(
                 lastAiText,
-                listOf(
+                recentAiTexts,
+                (listOf(
                     "You already hit your ${formatFriendlySpan(dailyLimitMinutes ?: 0)} limit on $appName. Reels can wait.",
                     "Not right now \u2014 you\u2019re past your daily timer, and mindless scrolling isn\u2019t worth extending it.",
                     "That\u2019s a scroll trap after your limit. Holding on $appName for now.",
@@ -1485,11 +1557,12 @@ object LocalGatekeeperEngine {
                     "You\u2019re past your ${formatFriendlySpan(dailyLimitMinutes ?: 0)} timer today. Reels stay locked.",
                     "Already hit your limit on $appName. Tomorrow gives you a fresh slate.",
                     "Scroll spiral blocked — you\u2019re already past your daily limit.",
-                ),
+                ) + situationHolds).distinct(),
             )
             overDailyLimit -> pick(
                 lastAiText,
-                listOf(
+                recentAiTexts,
+                (listOf(
                     "You\u2019ve already hit your ${formatFriendlySpan(dailyLimitMinutes ?: 0)} timer today. Not right now.",
                     "Daily limit reached on $appName \u2014 holding unless you have a specific need.",
                     "You\u2019re past your ${formatFriendlySpan(dailyLimitMinutes ?: 0)} daily limit. Save it for tomorrow.",
@@ -1497,11 +1570,30 @@ object LocalGatekeeperEngine {
                     "Past your daily limit on $appName. Let\u2019s call it a day on this one.",
                     "You\u2019ve used your ${formatFriendlySpan(dailyLimitMinutes ?: 0)} today. Holding the line unless it\u2019s urgent.",
                     "Daily limit is up — take a break from $appName until tomorrow.",
-                ),
+                ) + situationHolds).distinct(),
+            )
+            situation in listOf(
+                SituationTag.STALKING_DRAMA,
+                SituationTag.IMPULSE_SHOPPING,
+                SituationTag.GAMING_MATCH,
+                SituationTag.PROCRASTINATION,
+                SituationTag.NEWS_DOOMSCROLL,
+            ) -> pick(
+                lastAiText,
+                recentAiTexts,
+                situationHolds.distinct(),
             )
             mentionsReels -> pick(
                 lastAiText,
-                when (personality) {
+                recentAiTexts,
+                (GatekeeperKnowledgeBase.situationHoldReplies(
+                    tag = SituationTag.REELS_SHORTS,
+                    category = category,
+                    appName = appName,
+                    clock = clock,
+                    dailyLimitLabel = dailyLimitLabel,
+                    personality = personality,
+                ) + when (personality) {
                     GatekeeperPersonality.GENTLE -> listOf(
                         "Sounds like a scroll spiral. Let\u2019s skip $appName for now.",
                         "Reels always turn into more than ten minutes. Holding on this one.",
@@ -1538,11 +1630,12 @@ object LocalGatekeeperEngine {
                         "Consider your attention span officially defended. Blocking this.",
                         "Zero nutritional value in that feed. Save it for never, or at least tomorrow.",
                     )
-                },
+                }).distinct(),
             )
             else -> pick(
                 lastAiText,
-                when (personality) {
+                recentAiTexts,
+                (situationHolds + when (personality) {
                     GatekeeperPersonality.GENTLE -> listOf(
                         "Sounds like autopilot right now. Let\u2019s skip $appName for a bit.",
                         "Honesty counts \u2014 let\u2019s hold off while boredom passes.",
@@ -1579,7 +1672,7 @@ object LocalGatekeeperEngine {
                         "A noble confession, still a firm no.",
                         "Refusing to sponsor an aimless detour. Closed for now.",
                     )
-                },
+                }).distinct(),
             )
         }
         return GatekeeperAiResult(GatekeeperDecision.HOLD, msg, 0, 0, altFor(category), "")
@@ -1593,11 +1686,13 @@ object LocalGatekeeperEngine {
         isFocusBlockActive: Boolean,
         category: AppCategory,
         lastAiText: String?,
+        recentAiTexts: Set<String>,
     ): GatekeeperAiResult {
         if (strictness == 1 && !isFocusBlockActive && requestedMins != null) {
             val mins = requestedMins.coerceIn(5, 30)
             val msg = pick(
                 lastAiText,
+                recentAiTexts,
                 listOf(
                     "Alright, $mins min for $appName.",
                     "Relaxed mode: $mins min on $appName. Have at it.",
@@ -1610,6 +1705,7 @@ object LocalGatekeeperEngine {
         val waitSecs = if (strictness >= 4) 25 else 15
         val msg = pick(
             lastAiText,
+            recentAiTexts,
             when (personality) {
                 GatekeeperPersonality.GENTLE -> listOf(
                     "Tell me what you need on $appName and how long.",
@@ -1664,11 +1760,18 @@ object LocalGatekeeperEngine {
         return options[Random.nextInt(options.size)]
     }
 
-    private fun pick(lastAiText: String?, options: List<String>): String {
+    private fun pick(
+        lastAiText: String?,
+        recentAiTexts: Set<String>,
+        options: List<String>,
+    ): String {
         if (options.isEmpty()) return "Take a breath first."
         if (options.size == 1) return options[0]
-        val fresh = options.filterNot { it == lastAiText }
-        val pool = if (fresh.isNotEmpty()) fresh else options
+        val unseen = options.filterNot { it in recentAiTexts || it == lastAiText }
+        val pool = when {
+            unseen.isNotEmpty() -> unseen
+            else -> options.filterNot { it == lastAiText }.ifEmpty { options }
+        }
         return pool[Random.nextInt(pool.size)]
     }
 }

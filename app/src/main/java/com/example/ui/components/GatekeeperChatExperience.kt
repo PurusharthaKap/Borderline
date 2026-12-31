@@ -86,6 +86,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.DailyChatMessageEntity
 import com.example.data.GatekeeperDecision
 import com.example.data.GuardedAppEntity
 import com.example.data.formatClock
@@ -135,6 +136,56 @@ sealed interface GatekeeperChatItem {
         val retryMessage: String,
     ) : GatekeeperChatItem
 }
+
+fun DailyChatMessageEntity.toChatItem(): GatekeeperChatItem = if (isUser) {
+    GatekeeperChatItem.UserMessage(
+        id = id,
+        text = text,
+    )
+} else {
+    GatekeeperChatItem.AiMessage(
+        id = id,
+        text = text,
+        decision = decision.takeIf { it.isNotBlank() }?.let { GatekeeperDecision.fromName(it) },
+        passMinutes = passMinutes,
+        waitSeconds = waitSeconds,
+        alternativeSuggestion = alternativeSuggestion,
+        isClaimed = isClaimed,
+        claimedExpiresAtMs = claimedExpiresAtMs,
+    )
+}
+
+fun GatekeeperChatItem.UserMessage.toDailyEntity(
+    packageName: String,
+    dateKey: String,
+    timestampMs: Long = System.currentTimeMillis(),
+): DailyChatMessageEntity = DailyChatMessageEntity(
+    id = id,
+    packageName = packageName,
+    dateKey = dateKey,
+    isUser = true,
+    text = text,
+    timestampMs = timestampMs,
+)
+
+fun GatekeeperChatItem.AiMessage.toDailyEntity(
+    packageName: String,
+    dateKey: String,
+    timestampMs: Long = System.currentTimeMillis(),
+): DailyChatMessageEntity = DailyChatMessageEntity(
+    id = id,
+    packageName = packageName,
+    dateKey = dateKey,
+    isUser = false,
+    text = text,
+    decision = decision?.name.orEmpty(),
+    passMinutes = passMinutes,
+    waitSeconds = waitSeconds,
+    alternativeSuggestion = alternativeSuggestion,
+    isClaimed = isClaimed,
+    claimedExpiresAtMs = claimedExpiresAtMs,
+    timestampMs = timestampMs,
+)
 
 /**
  * Shared serene Gatekeeper experience used by both the real system Overlay popup

@@ -318,6 +318,7 @@ private fun ThresholdApp(viewModel: ThresholdViewModel) {
                                     onEndAppPass = viewModel::endActiveAppPassEarly,
                                     onNavigateApps = { navigateToPage(1) },
                                     limitGroups = limitGroups,
+                                    installedApps = installedApps,
                                 )
                                 3 -> GatekeeperScreen(
                                     preferences = preferences,
@@ -379,18 +380,18 @@ private fun ThresholdApp(viewModel: ThresholdViewModel) {
                 onAcceptMindfulPassAfterWait = { app ->
                     viewModel.grantShortMindfulPassAfterWait(app)
                     showCheckInOverlay = false
-                    viewModel.resetCheckIn()
+                    viewModel.stopCheckInTimer()
                 },
                 onStartQuickFocus = { label ->
                     showCheckInOverlay = false
-                    viewModel.resetCheckIn()
+                    viewModel.stopCheckInTimer()
                     viewModel.startFocusSession(durationOverrideMinutes = 5, labelOverride = label)
                     navigateToPage(0)
                 },
                 onOpenEmergencySheet = { showEmergencySheet = true },
                 onOpenWithPass = { app ->
                     showCheckInOverlay = false
-                    viewModel.resetCheckIn()
+                    viewModel.stopCheckInTimer()
                     runCatching {
                         val launchIntent = viewModel.getApplication<android.app.Application>()
                             .packageManager
@@ -404,7 +405,7 @@ private fun ThresholdApp(viewModel: ThresholdViewModel) {
                 },
                 onBack = {
                     showCheckInOverlay = false
-                    viewModel.resetCheckIn()
+                    viewModel.stopCheckInTimer()
                 },
                 nowMs = nowMs,
             )
@@ -417,7 +418,7 @@ private fun ThresholdApp(viewModel: ThresholdViewModel) {
                     viewModel.activateEmergencyPass(duration)
                     if (showCheckInOverlay) {
                         showCheckInOverlay = false
-                        viewModel.resetCheckIn()
+                        viewModel.stopCheckInTimer()
                     }
                 },
             )

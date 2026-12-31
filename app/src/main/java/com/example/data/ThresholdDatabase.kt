@@ -73,6 +73,25 @@ data class EmergencyPassLogEntity(
     val endedEarly: Boolean = false,
 )
 
+@Entity(
+    tableName = "daily_chat_messages",
+    indices = [androidx.room.Index(value = ["packageName", "dateKey"])],
+)
+data class DailyChatMessageEntity(
+    @PrimaryKey val id: String,
+    val packageName: String,
+    val dateKey: String,
+    val isUser: Boolean,
+    val text: String,
+    val decision: String = "",
+    val passMinutes: Int = 0,
+    val waitSeconds: Int = 0,
+    val alternativeSuggestion: String = "",
+    val isClaimed: Boolean = false,
+    val claimedExpiresAtMs: Long = 0L,
+    val timestampMs: Long = System.currentTimeMillis(),
+)
+
 @Dao
 interface GuardedAppDao {
     @Query("SELECT * FROM guarded_apps ORDER BY isGuarded DESC, displayName ASC")
@@ -164,6 +183,33 @@ interface EmergencyPassDao {
     suspend fun clearAll()
 }
 
+@Dao
+interface DailyChatDao {
+    @Query(
+        """
+        SELECT * FROM daily_chat_messages
+        WHERE packageName = :packageName AND dateKey = :dateKey
+        ORDER BY timestampMs ASC
+        """
+    )
+    suspend fun getForAppAndDate(packageName: String, dateKey: String): List<DailyChatMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(message: DailyChatMessageEntity)
+
+    @Query("UPDATE daily_chat_messages SET isClaimed = 1, claimedExpiresAtMs = :expiresAtMs WHERE id = :messageId")
+    suspend fun markClaimed(messageId: String, expiresAtMs: Long)
+
+    @Query("DELETE FROM daily_chat_messages WHERE packageName = :packageName AND dateKey = :dateKey")
+    suspend fun clearForAppAndDate(packageName: String, dateKey: String)
+
+    @Query("DELETE FROM daily_chat_messages WHERE dateKey < :todayKey")
+    suspend fun deleteOlderThan(todayKey: String)
+
+    @Query("DELETE FROM daily_chat_messages")
+    suspend fun clearAll()
+}
+
 @Entity(tableName = "app_limit_groups")
 data class AppLimitGroupEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -247,8 +293,9 @@ interface ScheduleDao {
         EmergencyPassLogEntity::class,
         AppLimitGroupEntity::class,
         ScheduleEntity::class,
+        DailyChatMessageEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class ThresholdDatabase : RoomDatabase() {
@@ -258,6 +305,7 @@ abstract class ThresholdDatabase : RoomDatabase() {
     abstract fun emergencyPassDao(): EmergencyPassDao
     abstract fun limitGroupDao(): LimitGroupDao
     abstract fun scheduleDao(): ScheduleDao
+    abstract fun dailyChatDao(): DailyChatDao
 
     companion object {
         @Volatile
@@ -313,6 +361,33 @@ abstract class ThresholdDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `daily_chat_messages` (
+                        `id` TEXT NOT NULL,
+                        `packageName` TEXT NOT NULL,
+                        `dateKey` TEXT NOT NULL,
+                        `isUser` INTEGER NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `decision` TEXT NOT NULL,
+                        `passMinutes` INTEGER NOT NULL,
+                        `waitSeconds` INTEGER NOT NULL,
+                        `alternativeSuggestion` TEXT NOT NULL,
+                        `isClaimed` INTEGER NOT NULL,
+                        `claimedExpiresAtMs` INTEGER NOT NULL,
+                        `timestampMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_daily_chat_messages_packageName_dateKey` ON `daily_chat_messages` (`packageName`, `dateKey`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): ThresholdDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -320,7 +395,7 @@ abstract class ThresholdDatabase : RoomDatabase() {
                     ThresholdDatabase::class.java,
                     "threshold_on_device.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { instance = it }
@@ -620,11 +695,35 @@ class ThresholdLocalRepository(private val db: ThresholdDatabase) {
         db.emergencyPassDao().markActiveEndedEarly(nowMs)
     }
 
+    suspend fun getDailyChatMessages(
+        packageName: String,
+        dateKey: String = todayDateKey(),
+    ): List<DailyChatMessageEntity> {
+        db.dailyChatDao().deleteOlderThan(dateKey)
+        return db.dailyChatDao().getForAppAndDate(packageName, dateKey)
+    }
+
+    suspend fun saveChatMessage(message: DailyChatMessageEntity) {
+        db.dailyChatDao().upsert(message)
+    }
+
+    suspend fun markChatMessageClaimed(messageId: String, expiresAtMs: Long) {
+        db.dailyChatDao().markClaimed(messageId, expiresAtMs)
+    }
+
+    suspend fun clearDailyChatForApp(
+        packageName: String,
+        dateKey: String = todayDateKey(),
+    ) {
+        db.dailyChatDao().clearForAppAndDate(packageName, dateKey)
+    }
+
     suspend fun clearLocalHistory() {
         db.withTransaction {
             db.checkInDao().clearAll()
             db.focusSessionDao().clearAll()
             db.emergencyPassDao().clearAll()
+            db.dailyChatDao().clearAll()
             db.guardedAppDao().resetAllPassMinutes()
         }
     }

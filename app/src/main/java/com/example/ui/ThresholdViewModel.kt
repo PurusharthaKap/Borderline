@@ -32,6 +32,8 @@ import com.example.data.todayDateKey
 import com.example.service.FocusTimerController
 import com.example.service.GatekeeperMonitorService
 import com.example.ui.components.GatekeeperChatItem
+import com.example.ui.components.toChatItem
+import com.example.ui.components.toDailyEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -493,6 +495,7 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
             localRepo.clearLocalHistory()
             GatekeeperMonitorService.onPassCleared()
             prefsRepo.clearActiveAppPass()
+            _chatState.value = GatekeeperChatUiState()
             _statusMessage.value = "History cleared."
         }
     }
@@ -530,10 +533,32 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
 
     // --- In-App AI Gatekeeper Check-In & Negotiation ---
     fun selectCheckInApp(packageName: String) {
-        if (_selectedCheckInAppPkg.value != packageName) {
-            _selectedCheckInAppPkg.value = packageName
-            resetCheckIn()
+        _selectedCheckInAppPkg.value = packageName
+        waitTimerJob?.cancel()
+        loadTodayChatForApp(packageName)
+    }
+
+    fun loadTodayChatForApp(packageName: String) {
+        val dateKey = todayDateKey()
+        _chatState.value = GatekeeperChatUiState()
+        viewModelScope.launch {
+            val saved = localRepo.getDailyChatMessages(packageName, dateKey)
+            if (_selectedCheckInAppPkg.value == packageName) {
+                val restoredItems = saved.map { it.toChatItem() }
+                val hasClaimedPass = restoredItems.any {
+                    it is GatekeeperChatItem.AiMessage && it.isClaimed && it.claimedExpiresAtMs > System.currentTimeMillis()
+                }
+                _chatState.value = GatekeeperChatUiState(
+                    messages = restoredItems,
+                    passClaimed = hasClaimedPass,
+                )
+            }
         }
+    }
+
+    fun stopCheckInTimer() {
+        waitTimerJob?.cancel()
+        _chatState.update { it.copy(waitRemainingSeconds = 0, isThinking = false) }
     }
 
     fun resetCheckIn() {
@@ -541,11 +566,20 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
         _chatState.value = GatekeeperChatUiState()
     }
 
+    fun clearTodayChat(packageName: String) {
+        waitTimerJob?.cancel()
+        _chatState.value = GatekeeperChatUiState()
+        viewModelScope.launch {
+            localRepo.clearDailyChatForApp(packageName, todayDateKey())
+        }
+    }
+
     fun sendCheckInMessage(app: GuardedAppEntity, message: String) {
         val currentPrefs = preferences.value
         val trimmed = message.trim()
         if (trimmed.isBlank() || _chatState.value.isThinking) return
 
+        val dateKey = todayDateKey()
         val historySnapshot = _chatState.value.messages.mapNotNull { item ->
             when (item) {
                 is GatekeeperChatItem.UserMessage -> ChatTurn(isUser = true, text = item.text)
@@ -558,19 +592,23 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
+        val userItem = GatekeeperChatItem.UserMessage(
+            id = UUID.randomUUID().toString(),
+            text = trimmed,
+        )
+        val userTimestamp = System.currentTimeMillis()
+
         waitTimerJob?.cancel()
         _chatState.update { state ->
             state.copy(
-                messages = state.messages + GatekeeperChatItem.UserMessage(
-                    id = UUID.randomUUID().toString(),
-                    text = trimmed,
-                ),
+                messages = state.messages + userItem,
                 isThinking = true,
                 waitRemainingSeconds = 0,
             )
         }
 
         viewModelScope.launch {
+            localRepo.saveChatMessage(userItem.toDailyEntity(app.packageName, dateKey, userTimestamp))
             try {
                 val usedMins = usedMinutesForApp(app)
                 val shareLimit = currentPrefs.shareAppLimitContext
@@ -612,6 +650,7 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
                     waitSeconds = aiResult.waitSeconds,
                     alternativeSuggestion = aiResult.alternativeSuggestion,
                 )
+                localRepo.saveChatMessage(aiItem.toDailyEntity(app.packageName, dateKey, System.currentTimeMillis()))
                 _chatState.update { state ->
                     state.copy(
                         messages = state.messages + aiItem,
@@ -670,10 +709,13 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
             GatekeeperMonitorService.onPassGranted(app.packageName, expires)
             prefsRepo.activateAppPass(app.packageName, app.displayName, minutes, expires)
             localRepo.claimPassMinutes(app.packageName, minutes)
+            val latestPassId = _chatState.value.messages.lastOrNull {
+                it is GatekeeperChatItem.AiMessage && it.decision == GatekeeperDecision.PASS && it.passMinutes > 0
+            }?.id
+            if (latestPassId != null) {
+                localRepo.markChatMessageClaimed(latestPassId, expires)
+            }
             _chatState.update { state ->
-                val latestPassId = state.messages.lastOrNull {
-                    it is GatekeeperChatItem.AiMessage && it.decision == GatekeeperDecision.PASS && it.passMinutes > 0
-                }?.id
                 state.copy(
                     passClaimed = true,
                     messages = state.messages.map { item ->
@@ -722,7 +764,16 @@ class ThresholdViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             )
             localRepo.claimPassMinutes(app.packageName, minutes)
-            _chatState.update { it.copy(passClaimed = true) }
+            val aiMsg = GatekeeperChatItem.AiMessage(
+                id = UUID.randomUUID().toString(),
+                text = "Pause finished. Granted $minutes minutes.",
+                decision = GatekeeperDecision.PASS,
+                passMinutes = minutes,
+                isClaimed = true,
+                claimedExpiresAtMs = expires,
+            )
+            localRepo.saveChatMessage(aiMsg.toDailyEntity(app.packageName, todayDateKey(), System.currentTimeMillis()))
+            _chatState.update { it.copy(messages = it.messages + aiMsg, passClaimed = true) }
             _statusMessage.value = "${minutes}m pass active for ${app.displayName}."
         }
     }

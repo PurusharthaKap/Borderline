@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -41,6 +44,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -54,18 +58,23 @@ import com.example.data.FocusSessionEntity
 import com.example.data.GatekeeperDecision
 import com.example.data.GatekeeperPreferences
 import com.example.data.GuardedAppEntity
+import com.example.data.InstalledAppInfo
+import com.example.data.buildMonogram
 import com.example.data.formatClock
+import com.example.data.formatMinutesCompact
 import com.example.data.todayDateKey
 import com.example.ui.components.DecisionPill
 import com.example.ui.components.InsightsOverviewSection
 import com.example.ui.components.InsightsRange
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StaggeredEntrance
+import com.example.ui.components.ThresholdDarkMonogram
 import com.example.ui.components.ThresholdHeroMeter
 import com.example.ui.components.sereneForestBackdrop
 import com.example.ui.theme.FrauncesFontFamily
 import com.example.ui.theme.GatekeeperAiBubble
 import com.example.ui.theme.GatekeeperAiText
+import com.example.ui.theme.GatekeeperHoldAccent
 import com.example.ui.theme.GatekeeperInputBorder
 import com.example.ui.theme.GatekeeperMutedText
 import com.example.ui.theme.GatekeeperSageBubble
@@ -93,6 +102,7 @@ fun TodayScreen(
     onNavigateApps: () -> Unit,
     modifier: Modifier = Modifier,
     limitGroups: List<AppLimitGroupEntity> = emptyList(),
+    installedApps: List<InstalledAppInfo> = emptyList(),
 ) {
     val todayKey = remember(nowMs) { todayDateKey(nowMs) }
     val todayLabel = remember(todayKey) {
@@ -101,6 +111,8 @@ fun TodayScreen(
 
     var selectedRange by rememberSaveable { mutableStateOf(InsightsRange.WEEK) }
     var periodOffset by rememberSaveable { mutableIntStateOf(0) }
+    var showGuardedOnly by rememberSaveable { mutableStateOf(false) }
+    var expandAllApps by rememberSaveable { mutableStateOf(false) }
 
     val guardedApps = remember(apps) { apps.filter { it.isGuarded } }
     val guardedUsageToday = remember(guardedApps, deviceUsageMinutes) {
@@ -140,6 +152,51 @@ fun TodayScreen(
 
     val emergencyActive = preferences.isEmergencyActive(nowMs)
     val passActive = preferences.isPassActive(nowMs)
+
+    val appScreenTimeRows = remember(apps, installedApps, deviceUsageMinutes, limitGroups, nowMs) {
+        val guardedByPkg = apps.associateBy { it.packageName }
+        val installedByPkg = installedApps.associateBy { it.packageName }
+        val activeGroups = limitGroups.filter { it.isEnabled && DaysMask.includesToday(it.daysMask, nowMs) }
+        val allPkgs = (deviceUsageMinutes.keys + guardedApps.map { it.packageName }).toSet()
+
+        allPkgs.mapNotNull { pkg ->
+            val guarded = guardedByPkg[pkg]
+            val installed = installedByPkg[pkg]
+            val minutes = deviceUsageMinutes[pkg] ?: 0
+            val isGuarded = guarded?.isGuarded == true
+            if (minutes <= 0 && !isGuarded) return@mapNotNull null
+
+            val matchingGroup = activeGroups.firstOrNull { pkg in it.packages() }
+            val limitMinutes = when {
+                matchingGroup != null && matchingGroup.limitMinutes > 0 -> matchingGroup.limitMinutes
+                guarded != null && guarded.dailyLimitMinutes > 0 -> guarded.dailyLimitMinutes
+                else -> 0
+            }
+            val isSharedLimit = matchingGroup != null && matchingGroup.isShared && matchingGroup.packages().size > 1
+            val effectiveUsedForLimit = if (isSharedLimit && matchingGroup != null) {
+                matchingGroup.packages().sumOf { deviceUsageMinutes[it] ?: 0 }
+            } else {
+                minutes
+            }
+            val displayName = guarded?.displayName
+                ?: installed?.displayName
+                ?: friendlyPackageLabel(pkg)
+            val monogram = guarded?.monogram
+                ?: installed?.monogram
+                ?: buildMonogram(displayName)
+
+            AppScreenTimeRowItem(
+                packageName = pkg,
+                displayName = displayName,
+                monogram = monogram,
+                minutesToday = minutes,
+                limitMinutes = limitMinutes,
+                isSharedLimit = isSharedLimit,
+                limitReached = limitMinutes > 0 && effectiveUsedForLimit >= limitMinutes,
+                isGuarded = isGuarded,
+            )
+        }.sortedWith(compareByDescending<AppScreenTimeRowItem> { it.minutesToday }.thenBy { it.displayName.lowercase() })
+    }
 
     Box(
         modifier = modifier
@@ -336,6 +393,21 @@ fun TodayScreen(
                 )
             }
 
+            // Individual per-app screen time breakdown
+            item {
+                AppScreenTimeCard(
+                    rows = appScreenTimeRows,
+                    showGuardedOnly = showGuardedOnly,
+                    expandAll = expandAllApps,
+                    onToggleFilter = { guardedOnly ->
+                        showGuardedOnly = guardedOnly
+                        expandAllApps = false
+                    },
+                    onToggleExpand = { expandAllApps = !expandAllApps },
+                    onNavigateApps = onNavigateApps,
+                )
+            }
+
             item {
                 SectionHeader(title = "Focus History")
             }
@@ -519,3 +591,283 @@ private fun CheckInHistoryRow(record: CheckInRecordEntity) {
         )
     }
 }
+
+private data class AppScreenTimeRowItem(
+    val packageName: String,
+    val displayName: String,
+    val monogram: String,
+    val minutesToday: Int,
+    val limitMinutes: Int,
+    val isSharedLimit: Boolean,
+    val limitReached: Boolean,
+    val isGuarded: Boolean,
+)
+
+private fun friendlyPackageLabel(packageName: String): String {
+    val tail = packageName.substringAfterLast('.').replace('_', ' ').trim()
+    return tail.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
+        .ifBlank { packageName }
+}
+
+@Composable
+private fun AppScreenTimeCard(
+    rows: List<AppScreenTimeRowItem>,
+    showGuardedOnly: Boolean,
+    expandAll: Boolean,
+    onToggleFilter: (Boolean) -> Unit,
+    onToggleExpand: () -> Unit,
+    onNavigateApps: () -> Unit,
+) {
+    val filtered = remember(rows, showGuardedOnly) {
+        if (showGuardedOnly) rows.filter { it.isGuarded } else rows.filter { it.minutesToday > 0 }
+    }
+    val totalMinutes = remember(filtered) { filtered.sumOf { it.minutesToday } }
+    val maxMinutes = remember(filtered) { (filtered.maxOfOrNull { it.minutesToday } ?: 1).coerceAtLeast(1) }
+    val displayed = if (expandAll) filtered else filtered.take(8)
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "App Screen Time",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = FrauncesFontFamily,
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 20.sp,
+                    ),
+                    color = GatekeeperAiText,
+                )
+                Text(
+                    text = if (totalMinutes > 0) {
+                        "${formatMinutesCompact(totalMinutes)} today"
+                    } else {
+                        "Today's usage by app"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = GatekeeperMutedText,
+                )
+            }
+            // Segmented filter pill: All apps / Guarded
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = GatekeeperAiBubble,
+                border = BorderStroke(1.dp, GatekeeperInputBorder),
+            ) {
+                Row(modifier = Modifier.padding(3.dp)) {
+                    ScreenTimeFilterPill(
+                        label = "All",
+                        selected = !showGuardedOnly,
+                        testTag = "insights_screentime_all",
+                        onClick = { onToggleFilter(false) },
+                    )
+                    ScreenTimeFilterPill(
+                        label = "Guarded",
+                        selected = showGuardedOnly,
+                        testTag = "insights_screentime_guarded",
+                        onClick = { onToggleFilter(true) },
+                    )
+                }
+            }
+        }
+
+        if (filtered.isEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                color = GatekeeperAiBubble,
+                border = BorderStroke(1.dp, GatekeeperInputBorder),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = if (showGuardedOnly) {
+                            "No guarded apps yet."
+                        } else {
+                            "No per-app screen time recorded yet today."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GatekeeperMutedText,
+                    )
+                    if (showGuardedOnly) {
+                        TextButton(
+                            onClick = onNavigateApps,
+                            modifier = Modifier.height(48.dp),
+                            contentPadding = PaddingValues(horizontal = 0.dp),
+                        ) {
+                            Text("Add guarded apps", color = ThresholdGold)
+                        }
+                    }
+                }
+            }
+        } else {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("insights_app_screentime_card"),
+                shape = RoundedCornerShape(22.dp),
+                color = GatekeeperAiBubble,
+                border = BorderStroke(1.dp, GatekeeperInputBorder),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    displayed.forEachIndexed { index, item ->
+                        val ratio = if (item.limitMinutes > 0) {
+                            (item.minutesToday.toFloat() / item.limitMinutes.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            (item.minutesToday.toFloat() / maxMinutes.toFloat()).coerceIn(0f, 1f)
+                        }
+                        val barColor = when {
+                            item.limitReached -> GatekeeperHoldAccent
+                            item.limitMinutes > 0 && ratio >= 0.80f -> ThresholdGold
+                            item.isGuarded -> GatekeeperSageBubble
+                            else -> GatekeeperMutedText.copy(alpha = 0.65f)
+                        }
+                        val subtitle = when {
+                            item.limitReached && item.limitMinutes > 0 ->
+                                if (item.isSharedLimit) "Shared ${formatMinutesCompact(item.limitMinutes)} limit reached"
+                                else "Limit reached (${formatMinutesCompact(item.limitMinutes)})"
+                            item.limitMinutes > 0 ->
+                                if (item.isSharedLimit) "Shared ${formatMinutesCompact(item.limitMinutes)} limit"
+                                else "of ${formatMinutesCompact(item.limitMinutes)} limit"
+                            item.isGuarded -> "Guarded"
+                            else -> "Unguarded"
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ThresholdDarkMonogram(
+                                monogram = item.monogram,
+                                size = 36.dp,
+                                cornerRadius = 10.dp,
+                                borderColor = if (item.isGuarded) GatekeeperInputBorder else Color.Transparent,
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = item.displayName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = GatekeeperAiText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = formatMinutesCompact(item.minutesToday),
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontFamily = FrauncesFontFamily,
+                                            fontWeight = FontWeight.Normal,
+                                            fontSize = 16.sp,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        color = if (item.limitReached) GatekeeperHoldAccent else GatekeeperAiText,
+                                    )
+                                }
+                                // Proportional bar
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color.White.copy(alpha = 0.08f)),
+                                ) {
+                                    if (item.minutesToday > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(ratio.coerceAtLeast(0.03f))
+                                                .fillMaxHeight()
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(barColor),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (item.limitReached) GatekeeperHoldAccent else GatekeeperMutedText,
+                                )
+                            }
+                        }
+
+                        if (index < displayed.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                color = GatekeeperInputBorder,
+                            )
+                        }
+                    }
+
+                    if (filtered.size > 8) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            color = GatekeeperInputBorder,
+                        )
+                        TextButton(
+                            onClick = onToggleExpand,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("insights_screentime_expand"),
+                        ) {
+                            Text(
+                                text = if (expandAll) "Show less" else "Show all ${filtered.size} apps",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ThresholdGold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScreenTimeFilterPill(
+    label: String,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .height(36.dp)
+            .testTag(testTag),
+        shape = RoundedCornerShape(999.dp),
+        color = if (selected) GatekeeperSageBubble else Color.Transparent,
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                color = if (selected) GatekeeperSageInk else GatekeeperMutedText,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
