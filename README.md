@@ -2,7 +2,7 @@
 
 # BORDERLINE
 
-**Mindful screen-time control through AI-driven awareness, not forceful locks.**
+**Mindful screen-time control through self realisation, not forcefully.**
 
 ![Status](https://img.shields.io/badge/status-in%20development-lightgrey?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Android-black?style=flat-square)
@@ -12,18 +12,19 @@
 
 ---
 
-> Most screen-time apps rely on hard blocks that lead to frustration and workarounds. **BORDERLINE** takes a different approach: it creates a moment of friction and lets you realize on your own whether opening an app is actually worth your time.
+> Most screen-time apps rely on hard blocks that lead to frustration and workarounds that eventually leads to uninstalling the app, the same happened with me, so i developed BORDERLINE. **BORDERLINE** takes a different approach: it creates a moment of friction and lets you realize on your own whether opening an app is actually worth your time.
 
 ## Concept
 
-BORDERLINE introduces an **AI agent** (a little tweaked for efficiency) that intercepts mindless app openings. Instead of shutting you out, the agent asks you a brief question about why you want to use the app, evaluates your intent, and allots **time tickets** accordingly.
+BORDERLINE introduces an **AI agent** (a little tweaked for efficiency) that intercepts mindless app openings. Instead of shutting you out, the agent asks you a brief question about why you want to use the app, evaluates your intent, and allots **time tickets** accordingly.( or **DECLINES** it)
 
 - You decide whether to open an app.
-- The AI agent challenges impulse openings.
+- The AI agent evaluates your intent. (you might have to beg it!)
 - Tickets are granted only for the time that feels genuinely justified.
+- Dont worry, if you really want to use the app for a urgent reason, you still can use it using the SOS button
 
 ## How It Works
- I have attached some screenshots, You will know how it works :)
+ I have attached some screenshots, You will understand how it works :)
 
 <img width="200" height="428" alt="sampless1" src="https://github.com/user-attachments/assets/759cb3c6-5c82-4af1-b44b-64c94d5befe8" />
 <img width="200" height="428" alt="sampless2" src="https://github.com/user-attachments/assets/7d380f9c-fe5f-4d47-ac05-26e7aaeba412" />
@@ -39,9 +40,9 @@ BORDERLINE introduces an **AI agent** (a little tweaked for efficiency) that int
 | Feature | Description |
 | :--- | :--- |
 | **Intent-Based Check-Ins** | The AI agent actively asks whether you really want to use an app before you enter. |
-| **Dynamic Ticket Allocation** | Time is dispensed as temporary tickets calculated from your stated reason rather than fixed daily quotas. |
+| **Ticket Allocation** | Time is dispensed as temporary tickets calculated from your stated reason rather than fixed daily quotas. |
 | **No Forceful Lockouts** | Encourages self-regulation and awareness instead of rigid app blockers. |
-| **Usage Reflection** | Helps build long-term clarity on which app sessions actually add value. |
+| **Self realisation** | Helps build long-term clarity on which app sessions actually add value. |
 
 ## Getting Started
 
@@ -53,10 +54,10 @@ BORDERLINE introduces an **AI agent** (a little tweaked for efficiency) that int
 
 ### Download
 
-Download the latest Android APK from the [Releases page](https://github.com/<your-username>/BORDERLINE/releases/latest).
+Download the latest Android APK from the [Releases page](https://github.com/PurusharthaKap/Borderline/releases).
 
 > [!WARNING]
-> Because this APK is not installed via Google Play, Android will show an "Install unknown apps" or Play Protect prompt during installation. you can scan it, its an 100% offline app. Thank you
+> Because this APK is not installed via Google Play, Android will show an "Install unknown apps" or Play Protect prompt during installation. 
 
 
 
@@ -69,6 +70,8 @@ Contributions, suggestions, and bug reports are welcome.
 3. Commit your changes (`git commit -m "Add your feature"`).
 4. Push to the branch (`git push origin feature/your-feature`).
 5. Open a Pull Request.
+
+**If you want to suggest a feature or report a bug, please contact me on [discord](https://discord.com/users/818462134982803496)
 
 ## License
 
