@@ -71,7 +71,7 @@ Contributions, suggestions, and bug reports are welcome.
 4. Push to the branch (`git push origin feature/your-feature`).
 5. Open a Pull Request.
 
-**If you want to suggest a feature or report a bug, please contact me on [discord](https://discord.com/users/818462134982803496)
+**If you want to suggest a feature or report a bug, please contact me on [Discord](https://discord.com/users/818462134982803496) or [LinkedIn](https://www.linkedin.com/in/purushartha-kapoor-4aab73387/). It would be appreciated**
 
 ## License
 
